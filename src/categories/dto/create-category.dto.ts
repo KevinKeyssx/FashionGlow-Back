@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsUrl, IsOptional, IsBoolean } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsBoolean } from 'class-validator';
 
 export class CreateCategoryDto {
 	@IsString()
@@ -8,10 +8,6 @@ export class CreateCategoryDto {
 	@IsString()
 	@IsNotEmpty()
 	slug: string;
-
-	@IsString()
-	@IsNotEmpty()
-	imageUrl: string;
 
 	@IsBoolean()
 	@IsOptional()
