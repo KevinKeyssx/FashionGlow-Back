@@ -1,16 +1,52 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body } from '@nestjs/common';
-import { CategoriesService, CategoryWithSubcategories } from './categories.service';
+import type { Response } from 'express';
+
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res } from '@nestjs/common';
+
+import { Category } from '@prisma/client';
+
+import {
+    CategoriesService,
+    CategoryWithSubcategories
+} from './categories.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
-import { Category } from '@prisma/client';
+import { FilterCategoriesDto } from './dto/filter-categories.dto';
 
 @Controller( 'categories' )
 export class CategoriesController {
 	constructor( private readonly categoriesService: CategoriesService ) {}
 
 	@Get()
-	async findAll(): Promise<CategoryWithSubcategories[]> {
-		return await this.categoriesService.findAll();
+	async findAll( @Query() filters?: FilterCategoriesDto ): Promise<CategoryWithSubcategories[]> {
+		return await this.categoriesService.findAll( filters );
+	}
+
+	@Get( 'export/excel' )
+	async exportExcel(
+		@Query() filters: FilterCategoriesDto,
+		@Res() res: Response,
+	): Promise<void> {
+		const buffer: Buffer = await this.categoriesService.exportToExcel( filters );
+		res.set({
+			'Content-Type'        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+			'Content-Disposition' : 'attachment; filename="categorias.xlsx"',
+			'Content-Length'      : buffer.length.toString(),
+		});
+		res.end( buffer );
+	}
+
+	@Get( 'export/pdf' )
+	async exportPdf(
+		@Query() filters: FilterCategoriesDto,
+		@Res() res: Response,
+	): Promise<void> {
+		const buffer: Buffer = await this.categoriesService.exportToPdf( filters );
+		res.set({
+			'Content-Type'        : 'application/pdf',
+			'Content-Disposition' : 'attachment; filename="categorias.pdf"',
+			'Content-Length'      : buffer.length.toString(),
+		});
+		res.end( buffer );
 	}
 
 	@Get( ':idOrSlug' )
