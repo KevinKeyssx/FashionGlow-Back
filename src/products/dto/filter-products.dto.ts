@@ -8,6 +8,10 @@ export class FilterProductsDto {
 
 	@IsOptional()
 	@IsString()
+	status?: 'ALL' | 'ACTIVE' | 'INACTIVE';
+
+	@IsOptional()
+	@IsString()
 	categorySlug?: string;
 
 	@IsOptional()
