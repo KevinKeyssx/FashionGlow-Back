@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MOCK_BRANDS } from './data/brands';
 import { MOCK_CATEGORIES, MOCK_SUBCATEGORIES } from './data/categories';
@@ -6,6 +6,7 @@ import { MOCK_ATTRIBUTE_DEFS, MOCK_ATTRIBUTE_OPTIONS } from './data/attributes';
 import { MOCK_PRODUCTS } from './data/products';
 import { MOCK_VARIANTS } from './data/variants';
 import { MOCK_IMAGES } from './data/images';
+import { MOCK_VARIANT_IMAGES } from './data/variant-images';
 import { MOCK_PRODUCT_ATTRIBUTES } from './data/product-attributes';
 
 export interface SeedResult {
@@ -21,6 +22,7 @@ export interface SeedResult {
 		products			: number;
 		variants			: number;
 		images				: number;
+		variantImages		: number;
 		productAttributes	: number;
 	};
 }
@@ -31,10 +33,18 @@ export class SeedService {
 
 	constructor( private readonly prisma: PrismaService ) {}
 
+	private checkEnvironment(): void {
+		if ( process.env.NODE_ENV === 'production' ) {
+			throw new ForbiddenException( 'Los servicios de seed están estrictamente deshabilitados en entorno de producción' );
+		}
+	}
+
 	async clear(): Promise<SeedResult> {
+		this.checkEnvironment();
 		this.logger.log( 'Iniciando limpieza de la base de datos...' );
 
 		await this.prisma.productAttribute.deleteMany();
+		await this.prisma.variantImage.deleteMany();
 		await this.prisma.productImage.deleteMany();
 		await this.prisma.productVariant.deleteMany();
 		await this.prisma.product.deleteMany();
@@ -54,6 +64,7 @@ export class SeedService {
 	}
 
 	async populate(): Promise<SeedResult> {
+		this.checkEnvironment();
 		this.logger.log( 'Iniciando carga de datos de seed...' );
 
 		await this.clear();
@@ -95,6 +106,10 @@ export class SeedService {
 			data : MOCK_IMAGES,
 		});
 
+		const variantImages = await this.prisma.variantImage.createMany({
+			data : MOCK_VARIANT_IMAGES,
+		});
+
 		const productAttrs = await this.prisma.productAttribute.createMany({
 			data : MOCK_PRODUCT_ATTRIBUTES,
 		});
@@ -114,12 +129,14 @@ export class SeedService {
 				products				: products.count,
 				variants				: variants.count,
 				images					: images.count,
+				variantImages			: variantImages.count,
 				productAttributes		: productAttrs.count,
 			},
 		};
 	}
 
 	async reset(): Promise<SeedResult> {
+		this.checkEnvironment();
 		this.logger.log( 'Ejecutando reinicio completo de base de datos (clear -> populate)...' );
 		await this.clear();
 		return await this.populate();
