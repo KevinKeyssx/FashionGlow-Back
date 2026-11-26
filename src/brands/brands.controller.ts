@@ -1,30 +1,64 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body } from '@nestjs/common';
-import { BrandsService } from './brands.service';
+import type { Response } from 'express';
+
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res } from '@nestjs/common';
+
+import { Brand } from '@prisma/client';
+
+import { BrandsService, BrandWithCount } from './brands.service';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
-import { Brand } from '@prisma/client';
+import { FilterBrandsDto } from './dto/filter-brands.dto';
+
 
 @Controller( 'brands' )
 export class BrandsController {
 	constructor( private readonly brandsService: BrandsService ) {}
 
 	@Get()
-	async findAll(): Promise<Brand[]> {
-		return await this.brandsService.findAll();
+	async findAll( @Query() filters?: FilterBrandsDto ): Promise<BrandWithCount[]> {
+		return await this.brandsService.findAll( filters );
+	}
+
+	@Get( 'export/excel' )
+	async exportExcel(
+		@Query() filters: FilterBrandsDto,
+		@Res() res: Response,
+	): Promise<void> {
+		const buffer: Buffer = await this.brandsService.exportToExcel( filters );
+		res.set({
+			'Content-Type'        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+			'Content-Disposition' : 'attachment; filename="marcas.xlsx"',
+			'Content-Length'      : buffer.length.toString(),
+		});
+		res.end( buffer );
+	}
+
+	@Get( 'export/pdf' )
+	async exportPdf(
+		@Query() filters: FilterBrandsDto,
+		@Res() res: Response,
+	): Promise<void> {
+		const buffer: Buffer = await this.brandsService.exportToPdf( filters );
+		res.set({
+			'Content-Type'        : 'application/pdf',
+			'Content-Disposition' : 'attachment; filename="marcas.pdf"',
+			'Content-Length'      : buffer.length.toString(),
+		});
+		res.end( buffer );
 	}
 
 	@Get( ':idOrSlug' )
-	async findOne( @Param( 'idOrSlug' ) idOrSlug: string ): Promise<Brand> {
+	async findOne( @Param( 'idOrSlug' ) idOrSlug: string ): Promise<BrandWithCount> {
 		return await this.brandsService.findOne( idOrSlug );
 	}
 
 	@Post( 'create' )
-	async create( @Body() dto: CreateBrandDto ): Promise<Brand> {
+	async create( @Body() dto: CreateBrandDto ): Promise<BrandWithCount> {
 		return await this.brandsService.create( dto );
 	}
 
 	@Post()
-	async createDirect( @Body() dto: CreateBrandDto ): Promise<Brand> {
+	async createDirect( @Body() dto: CreateBrandDto ): Promise<BrandWithCount> {
 		return await this.brandsService.create( dto );
 	}
 
@@ -32,7 +66,7 @@ export class BrandsController {
 	async update(
 		@Param( 'id' ) id: string,
 		@Body() dto: UpdateBrandDto,
-	): Promise<Brand> {
+	): Promise<BrandWithCount> {
 		return await this.brandsService.update( id, dto );
 	}
 
