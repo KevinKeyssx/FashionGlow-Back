@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsUrl } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsBoolean } from 'class-validator';
 
 export class CreateBrandDto {
 	@IsString()
@@ -9,7 +9,11 @@ export class CreateBrandDto {
 	@IsNotEmpty()
 	slug: string;
 
+	@IsOptional()
 	@IsString()
-	@IsNotEmpty()
-	logoUrl: string;
+	description?: string;
+
+	@IsOptional()
+	@IsBoolean()
+	isActive?: boolean;
 }
