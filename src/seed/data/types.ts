@@ -4,7 +4,6 @@ export interface Category {
 	id			: string;
 	name		: string;
 	slug		: string;
-	imageUrl	: string;
 	isActive	: boolean;
 }
 
@@ -17,10 +16,9 @@ export interface Subcategory {
 }
 
 export interface Brand {
-	id		: string;
-	name	: string;
-	slug	: string;
-	logoUrl	: string;
+	id			: string;
+	name		: string;
+	slug		: string;
 }
 
 export interface Product {
@@ -56,11 +54,16 @@ export interface ProductVariant {
 
 export interface ProductImage {
 	id			: string;
-	productId	: string;
-	colorFamily	: string | null;
+	productId	: string | null;
 	url			: string;
-	altText		: string;
+	altText		: string | null;
+}
+
+export interface VariantImage {
+	variantId	: string;
+	imageId		: string;
 	position	: number;
+	isPrimary	: boolean;
 }
 
 export interface AttributeDefinition {
