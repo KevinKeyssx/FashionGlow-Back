@@ -1,206 +1,472 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { Product, ProductVariant, ProductImage, Brand, Subcategory, Category, AttributeDefinition, AttributeOption, Gender } from '@prisma/client';
-import { FilterProductsDto } from './dto/filter-products.dto';
-import { CreateProductDto } from './dto/create-product.dto';
-import { UpdateProductDto } from './dto/update-product.dto';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+
+import {
+	Product,
+	Gender,
+	Prisma,
+} from '@prisma/client';
+
+import { PrismaService }        from '../prisma/prisma.service';
+import { ExportService }        from '../common/export/export.service';
+import { FilterProductsDto }    from './dto/filter-products.dto';
+import {
+	CreateProductDto,
+	CreateVariantImageFileDto,
+}                               from './dto/create-product.dto';
+import { UpdateProductDto }     from './dto/update-product.dto';
+import {
+	ProductVariantWithImages,
+	ProductImagePoolItem,
+	hydrateVariantImages,
+	normalizeVariantImages,
+	uploadImageToStorageHook,
+	deleteImageFromStorageHook,
+}                               from './utils/variant-image.helper';
+
+
+export interface ProductBrandSummary {
+	id		: string;
+	name	: string;
+	slug	: string;
+}
+
+
+export interface ProductCategorySummary {
+	id		: string;
+	name	: string;
+	slug	: string;
+}
+
+
+export interface ProductSubcategorySummary {
+	id		: string;
+	name	: string;
+	slug	: string;
+}
+
+
+export interface ProductAttributeDefinitionSummary {
+	id		: string;
+	name	: string;
+	slug	: string;
+}
+
+
+export interface ProductAttributeOptionSummary {
+	id				: string;
+	displayValue	: string;
+	filterSlug		: string;
+}
+
 
 export interface ProductAttributeWithDetails {
-	definition	: AttributeDefinition;
-	option		: AttributeOption;
+	definition	: ProductAttributeDefinitionSummary | null;
+	option		: ProductAttributeOptionSummary | null;
 }
 
-export interface ProductWithRelations extends Product {
-	brand		: Brand;
-	subcategory	: Subcategory;
-	category	: Category;
-	variants	: ProductVariant[];
-	images		: ProductImage[];
-	attributes	: ProductAttributeWithDetails[];
+
+export interface ProductWithRelations {
+	id					: string;
+	name				: string;
+	slug				: string;
+	description			: string;
+	gender				: Gender;
+	basePrice			: number;
+	discountPrice		: number | null;
+	minEffectivePrice	: number;
+	searchKeywords		: string[];
+	isFeatured			: boolean;
+	isActive			: boolean;
+	createdAt			: Date;
+	brand				: ProductBrandSummary;
+	subcategory			: ProductSubcategorySummary | null;
+	category			: ProductCategorySummary | null;
+	variants			: ProductVariantWithImages[];
+	images?				: ProductImagePoolItem[];
+	attributes?			: ProductAttributeWithDetails[];
 }
 
-export interface FacetCount {
-	value	: string;
-	label	: string;
-	count	: number;
+
+export interface RemoveProductImageResult {
+	deleted	: boolean;
+	imageId	: string;
 }
 
-export interface ColorFacet extends FacetCount {
-	hex	: string;
-}
 
-export interface FacetedResponse {
+export interface PaginatedProductsResponse {
 	products	: ProductWithRelations[];
 	totalCount	: number;
 	totalPages	: number;
-	facets		: {
-		categories		: FacetCount[];
-		subcategories	: FacetCount[];
-		genders			: FacetCount[];
-		brands			: FacetCount[];
-		colors			: ColorFacet[];
-		sizes			: FacetCount[];
-		priceRange		: { min: number; max: number };
-		attributes		: Record<string, FacetCount[]>;
-	};
+	page		: number;
+	pageSize	: number;
 }
+
+
+export interface ProductExportFormattedItem {
+	slug			: string;
+	name			: string;
+	gender			: string;
+	category		: string;
+	subcategory		: string;
+	brand			: string;
+	basePrice		: string;
+	discountPrice	: string;
+	stockTotal		: number;
+	sizes			: string;
+	colors			: string;
+	isActive		: string;
+	createdAt		: string;
+}
+
 
 @Injectable()
 export class ProductsService {
-	constructor( private readonly prisma: PrismaService ) {}
+	constructor(
+		private readonly prisma: PrismaService,
+		private readonly exportService: ExportService,
+	) {}
 
-	private mapProductToHydrated( p: any ): ProductWithRelations {
-		return {
-			...p,
-			category	: p.subcategory?.category,
-			attributes	: ( p.attributes || [] ).map( ( a: any ) => ({
-				definition	: a.option?.definition,
-				option		: a.option,
-			}) ),
+
+	#mapProductToHydrated( p: any, includePool = false ): ProductWithRelations {
+		const { images: poolImages, subcategory, attributes, ...rest } = p;
+		const { category, ...cleanSubcategory } = subcategory || {};
+
+		const hydratedVariants: ProductVariantWithImages[] = ( p.variants || [] ).map( ( v: any ): ProductVariantWithImages => {
+			const { primaryImage, images } = hydrateVariantImages( v.images || [] );
+
+			return {
+				...v,
+				primaryImage,
+				images,
+			};
+		});
+
+		const hydrated: ProductWithRelations = {
+			...rest,
+			subcategory	: cleanSubcategory?.id ? cleanSubcategory : null,
+			category	: category ?? null,
+			variants	: hydratedVariants,
 		};
+
+		if ( attributes !== undefined ) {
+			hydrated.attributes = attributes.map( ( a: any ): ProductAttributeWithDetails => {
+				const { definition, ...optionData } = a.option || {};
+
+				return {
+					definition	: definition ?? null,
+					option		: optionData?.id ? optionData : null,
+				};
+			});
+		}
+
+		if ( includePool ) {
+			hydrated.images = poolImages || [];
+		}
+
+		return hydrated;
 	}
 
-	private getEffectivePrice( product: { basePrice: number; discountPrice: number | null } ): number {
-		return product.discountPrice ?? product.basePrice;
-	}
 
-	async findAll( filters: FilterProductsDto ): Promise<FacetedResponse> {
-		const rawProducts = await this.prisma.product.findMany({
-			where	: { isActive: true },
-			include	: {
-				brand		: true,
-				subcategory	: {
-					include	: { category: true },
-				},
-				variants	: {
-					orderBy	: { sizeOrder: 'asc' },
-				},
-				images		: {
-					orderBy	: { position: 'asc' },
-				},
-				attributes	: {
-					include	: {
-						option	: {
-							include	: { definition: true },
+	#buildProductSelect( includePool = false, includeAttributes = false ): Prisma.ProductSelect {
+		const selectConfig: Prisma.ProductSelect = {
+			id					: true,
+			name				: true,
+			slug				: true,
+			description			: true,
+			gender				: true,
+			basePrice			: true,
+			discountPrice		: true,
+			minEffectivePrice	: true,
+			searchKeywords		: true,
+			isFeatured			: true,
+			isActive			: true,
+			createdAt			: true,
+			variants			: {
+				orderBy	: { sizeOrder: 'asc' },
+				select	: {
+					id				: true,
+					sku				: true,
+					size			: true,
+					sizeOrder		: true,
+					colorName		: true,
+					colorFamily		: true,
+					colorHex		: true,
+					stock			: true,
+					price			: true,
+					discountPrice	: true,
+					images			: {
+						orderBy	: { position: 'asc' },
+						select	: {
+							position	: true,
+							isPrimary	: true,
+							image		: {
+								select	: {
+									id		: true,
+									url		: true,
+									altText	: true,
+								},
+							},
 						},
 					},
 				},
 			},
-		});
+			brand				: {
+				select	: {
+					id		: true,
+					name	: true,
+					slug	: true,
+				},
+			},
+			subcategory			: {
+				select	: {
+					id			: true,
+					name		: true,
+					slug		: true,
+					category	: {
+						select	: {
+							id		: true,
+							name	: true,
+							slug	: true,
+						},
+					},
+				},
+			},
+		};
 
-		let products = rawProducts.map( ( p ) => this.mapProductToHydrated( p ) );
+		if ( includeAttributes ) {
+			selectConfig.attributes = {
+				select	: {
+					option	: {
+						select	: {
+							id				: true,
+							displayValue	: true,
+							filterSlug		: true,
+							definition		: {
+								select	: {
+									id		: true,
+									name	: true,
+									slug	: true,
+								},
+							},
+						},
+					},
+				},
+			};
+		}
+
+		if ( includePool ) {
+			selectConfig.images = {
+				orderBy	: { createdAt: 'asc' },
+				select	: {
+					id			: true,
+					productId	: true,
+					url			: true,
+					altText		: true,
+					createdAt	: true,
+					updatedAt	: true,
+				},
+			};
+		}
+
+		return selectConfig;
+	}
+
+
+    #buildWhereClause( filters: FilterProductsDto ): Prisma.ProductWhereInput {
+		const andConditions: Prisma.ProductWhereInput[] = [];
+
+		if ( filters.status === 'ALL' ) {
+			// No se aplica restricción sobre isActive
+		} else if ( filters.status === 'INACTIVE' ) {
+			andConditions.push({ isActive: false });
+		} else {
+			andConditions.push({ isActive: true });
+		}
 
 		if ( filters.query ) {
-			const q = filters.query.toLowerCase().trim();
-			products = products.filter( ( p ) => {
-				const inName = p.name.toLowerCase().includes( q );
-				const inDesc = p.description.toLowerCase().includes( q );
-				const inBrand = p.brand?.name.toLowerCase().includes( q );
-				const inCat = p.category?.name.toLowerCase().includes( q );
-				const inSubcat = p.subcategory?.name.toLowerCase().includes( q );
-				const inKeywords = ( p.searchKeywords || [] ).some( ( k ) => k.toLowerCase().includes( q ) );
-				return inName || inDesc || inBrand || inCat || inSubcat || inKeywords;
-			} );
+			const q = filters.query.trim();
+
+            andConditions.push({
+				OR	: [
+					{ name: { contains: q, mode: 'insensitive' } },
+					{ description: { contains: q, mode: 'insensitive' } },
+					{ brand: { name: { contains: q, mode: 'insensitive' } } },
+					{ subcategory: { name: { contains: q, mode: 'insensitive' } } },
+					{ subcategory: { category: { name: { contains: q, mode: 'insensitive' } } } },
+				],
+			});
 		}
 
 		if ( filters.categorySlug ) {
-			products = products.filter( ( p ) => p.category?.slug === filters.categorySlug );
+			andConditions.push({
+				subcategory	: {
+					category	: {
+						slug	: filters.categorySlug,
+					},
+				},
+			});
 		}
 
 		if ( filters.subcategorySlug ) {
-			products = products.filter( ( p ) => p.subcategory?.slug === filters.subcategorySlug );
+			andConditions.push({
+				subcategory	: {
+					slug	: filters.subcategorySlug,
+				},
+			});
 		}
 
 		if ( filters.genders && filters.genders.length > 0 ) {
-			products = products.filter( ( p ) => filters.genders!.includes( p.gender ) );
+			andConditions.push({
+				gender	: {
+					in	: filters.genders as Gender[],
+				},
+			});
 		}
 
 		if ( filters.brandSlugs && filters.brandSlugs.length > 0 ) {
-			products = products.filter( ( p ) => filters.brandSlugs!.includes( p.brand?.slug ) );
+			andConditions.push({
+				brand	: {
+					slug	: {
+						in	: filters.brandSlugs,
+					},
+				},
+			});
 		}
 
 		if ( filters.colorFamilies && filters.colorFamilies.length > 0 ) {
-			products = products.filter( ( p ) =>
-				p.variants.some( ( v ) => filters.colorFamilies!.includes( v.colorFamily ) ),
-			);
+			andConditions.push({
+				variants	: {
+					some	: {
+						colorFamily	: {
+							in	: filters.colorFamilies,
+						},
+					},
+				},
+			});
 		}
 
 		if ( filters.sizes && filters.sizes.length > 0 ) {
-			products = products.filter( ( p ) =>
-				p.variants.some( ( v ) => filters.sizes!.includes( v.size ) && v.stock > 0 ),
-			);
+			andConditions.push({
+				variants	: {
+					some	: {
+						size	: {
+							in	: filters.sizes,
+						},
+						stock	: {
+							gt	: 0,
+						},
+					},
+				},
+			});
 		}
 
 		if ( filters.priceMin !== undefined && filters.priceMin !== null ) {
-			products = products.filter( ( p ) => this.getEffectivePrice( p ) >= filters.priceMin! );
+			andConditions.push({
+				minEffectivePrice	: {
+					gte	: filters.priceMin,
+				},
+			});
 		}
 
 		if ( filters.priceMax !== undefined && filters.priceMax !== null ) {
-			products = products.filter( ( p ) => this.getEffectivePrice( p ) <= filters.priceMax! );
-		}
-
-		if ( filters.attributes && Object.keys( filters.attributes ).length > 0 ) {
-			for ( const [ slug, values ] of Object.entries( filters.attributes ) ) {
-				if ( !values || values.length === 0 ) continue;
-				products = products.filter( ( p ) =>
-					p.attributes.some(
-						( a ) => a.definition?.slug === slug && values.includes( a.option?.filterSlug ),
-					),
-				);
-			}
+			andConditions.push({
+				minEffectivePrice	: {
+					lte	: filters.priceMax,
+				},
+			});
 		}
 
 		if ( filters.onlyOnSale ) {
-			products = products.filter( ( p ) => p.discountPrice !== null );
+			andConditions.push({
+				discountPrice	: {
+					not	: null,
+				},
+			});
 		}
 
 		if ( filters.onlyInStock ) {
-			products = products.filter( ( p ) => p.variants.some( ( v ) => v.stock > 0 ) );
+			andConditions.push({
+				variants	: {
+					some	: {
+						stock	: {
+							gt	: 0,
+						},
+					},
+				},
+			});
 		}
 
-		products = [ ...products ].sort( ( a, b ) => {
-			switch ( filters.sort ) {
-				case 'precio-asc'	: return this.getEffectivePrice( a ) - this.getEffectivePrice( b );
-				case 'precio-desc'	: return this.getEffectivePrice( b ) - this.getEffectivePrice( a );
-				case 'nombre-asc'	: return a.name.localeCompare( b.name, 'es' );
-				case 'nombre-desc'	: return b.name.localeCompare( a.name, 'es' );
-				case 'recientes'	: return new Date( b.createdAt ).getTime() - new Date( a.createdAt ).getTime();
-				default				: return ( b.isFeatured ? 1 : 0 ) - ( a.isFeatured ? 1 : 0 );
+		if ( filters.attributes && Object.keys( filters.attributes ).length > 0 ) {
+			for ( const [ defSlug, values ] of Object.entries( filters.attributes ) ) {
+				if ( !values || values.length === 0 ) continue;
+
+				andConditions.push({
+					attributes	: {
+						some	: {
+							option	: {
+								filterSlug	: {
+									in	: values,
+								},
+								definition	: {
+									slug	: defSlug,
+								},
+							},
+						},
+					},
+				});
 			}
-		} );
-
-		const allPrices = products.map( ( p ) => this.getEffectivePrice( p ) );
-
-		const facets = {
-			categories		: this.buildCategoryFacets( products ),
-			subcategories	: this.buildSubcategoryFacets( products ),
-			genders			: this.buildGenderFacets( products ),
-			brands			: this.buildBrandFacets( products ),
-			colors			: this.buildColorFacets( products ),
-			sizes			: this.buildSizeFacets( products ),
-			priceRange		: {
-				min	: allPrices.length > 0 ? Math.min( ...allPrices ) : 0,
-				max	: allPrices.length > 0 ? Math.max( ...allPrices ) : 150000,
-			},
-			attributes		: this.buildAttributeFacets( products ),
-		};
-
-		const totalCount = products.length;
-		const pageSize = filters.pageSize || 24;
-		const page = filters.page || 1;
-		const totalPages = Math.max( 1, Math.ceil( totalCount / pageSize ) );
-		const start = ( page - 1 ) * pageSize;
-		const paged = products.slice( start, start + pageSize );
+		}
 
 		return {
-			products	: paged,
-			totalCount,
-			totalPages,
-			facets,
+			AND	: andConditions,
 		};
 	}
 
-	async findBySlug( slug: string ): Promise<ProductWithRelations> {
+
+    #buildOrderBy( sort?: string ): Prisma.ProductOrderByWithRelationInput {
+		switch ( sort ) {
+			case 'precio-asc'	: return { minEffectivePrice: 'asc' };
+			case 'precio-desc'	: return { minEffectivePrice: 'desc' };
+			case 'nombre-asc'	: return { name: 'asc' };
+			case 'nombre-desc'	: return { name: 'desc' };
+			case 'recientes'	: return { createdAt: 'desc' };
+			default				: return { isFeatured: 'desc' };
+		}
+	}
+
+
+	async findAll( filters: FilterProductsDto ): Promise<PaginatedProductsResponse> {
+		const pageSize  = filters.pageSize || 24;
+		const page      = filters.page || 1;
+		const skip      = ( page - 1 ) * pageSize;
+		const where     = this.#buildWhereClause( filters );
+		const orderBy   = this.#buildOrderBy( filters.sort );
+
+		const [ rawProducts, totalCount ] = await Promise.all([
+			this.prisma.product.findMany({
+				where,
+				take	: pageSize,
+				skip,
+				orderBy,
+				select	: this.#buildProductSelect( false, false ),
+			}),
+			this.prisma.product.count({ where }),
+		]);
+
+		const products = rawProducts.map( ( p ): ProductWithRelations => this.#mapProductToHydrated( p ) );
+		const totalPages = Math.max( 1, Math.ceil( totalCount / pageSize ) );
+
+		return {
+			products,
+			totalCount,
+			totalPages,
+			page,
+			pageSize,
+		};
+	}
+
+
+	async findBySlug( slug: string, includePool = false ): Promise<ProductWithRelations> {
 		const rawProduct = await this.prisma.product.findFirst({
 			where	: {
 				OR	: [
@@ -208,33 +474,16 @@ export class ProductsService {
 					{ id: slug },
 				],
 			},
-			include	: {
-				brand		: true,
-				subcategory	: {
-					include	: { category: true },
-				},
-				variants	: {
-					orderBy	: { sizeOrder: 'asc' },
-				},
-				images		: {
-					orderBy	: { position: 'asc' },
-				},
-				attributes	: {
-					include	: {
-						option	: {
-							include	: { definition: true },
-						},
-					},
-				},
-			},
+			select	: this.#buildProductSelect( includePool, true ),
 		});
 
 		if ( !rawProduct ) {
 			throw new NotFoundException( `Producto '${ slug }' no encontrado` );
 		}
 
-		return this.mapProductToHydrated( rawProduct );
+		return this.#mapProductToHydrated( rawProduct, includePool );
 	}
+
 
 	async findFeatured( limit = 8 ): Promise<ProductWithRelations[]> {
 		const rawProducts = await this.prisma.product.findMany({
@@ -243,29 +492,12 @@ export class ProductsService {
 				isActive	: true,
 			},
 			take	: limit,
-			include	: {
-				brand		: true,
-				subcategory	: {
-					include	: { category: true },
-				},
-				variants	: {
-					orderBy	: { sizeOrder: 'asc' },
-				},
-				images		: {
-					orderBy	: { position: 'asc' },
-				},
-				attributes	: {
-					include	: {
-						option	: {
-							include	: { definition: true },
-						},
-					},
-				},
-			},
+			select	: this.#buildProductSelect( false, false ),
 		});
 
-		return rawProducts.map( ( p ) => this.mapProductToHydrated( p ) );
+		return rawProducts.map( ( p ): ProductWithRelations => this.#mapProductToHydrated( p ) );
 	}
+
 
 	async findOffers( limit = 8 ): Promise<ProductWithRelations[]> {
 		const rawProducts = await this.prisma.product.findMany({
@@ -274,35 +506,227 @@ export class ProductsService {
 				isActive		: true,
 			},
 			take	: limit,
-			include	: {
-				brand		: true,
-				subcategory	: {
-					include	: { category: true },
-				},
-				variants	: {
-					orderBy	: { sizeOrder: 'asc' },
-				},
-				images		: {
-					orderBy	: { position: 'asc' },
-				},
-				attributes	: {
-					include	: {
-						option	: {
-							include	: { definition: true },
-						},
+			select	: this.#buildProductSelect( false, false ),
+		});
+
+		return rawProducts.map( ( p ): ProductWithRelations => this.#mapProductToHydrated( p ) );
+	}
+
+
+	async create(
+		dto: CreateProductDto,
+		files: Express.Multer.File[] = [],
+	): Promise<ProductWithRelations> {
+		for ( const variantDto of dto.variants || [] ) {
+			for ( const img of variantDto.images || [] ) {
+				if ( img.fileIndex >= files.length ) {
+					throw new BadRequestException(
+						`El fileIndex ${ img.fileIndex } en la variante '${ variantDto.sku }' excede los ${ files.length } archivo(s) subidos`,
+					);
+				}
+			}
+		}
+
+		const altTextByIndex: Map<number, string | null> = new Map();
+
+		( dto.images || [] ).forEach( ( meta, idx: number ): void => {
+			if ( meta.altText !== undefined ) {
+				altTextByIndex.set( idx, meta.altText );
+			}
+		});
+
+		for ( const variantDto of dto.variants || [] ) {
+			for ( const img of variantDto.images || [] ) {
+				if ( img.altText !== undefined && !altTextByIndex.has( img.fileIndex ) ) {
+					altTextByIndex.set( img.fileIndex, img.altText );
+				}
+			}
+		}
+
+		const { images: _imagesMeta, variants, attributeOptionIds, ...productData } = dto;
+
+		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductWithRelations> => {
+			const createdProduct = await tx.product.create({
+				data	: productData,
+			});
+
+			const createdImageIds: string[] = [];
+
+			for ( let idx: number = 0; idx < files.length; idx++ ) {
+				const file: Express.Multer.File = files[ idx ];
+				const url: string = await uploadImageToStorageHook( file, createdProduct.id );
+
+				const createdImage = await tx.productImage.create({
+					data	: {
+						productId	: createdProduct.id,
+						url,
+						altText		: altTextByIndex.get( idx ) ?? null,
 					},
+				});
+
+				createdImageIds.push( createdImage.id );
+			}
+
+			for ( const variantDto of variants || [] ) {
+				const { images: variantImagesInput, ...variantData } = variantDto;
+
+				const createdVariant = await tx.productVariant.create({
+					data	: {
+						...variantData,
+						productId	: createdProduct.id,
+					},
+				});
+
+				if ( variantImagesInput && variantImagesInput.length > 0 ) {
+					const seenIndexes: Set<number> = new Set();
+					const uniqueInputs: CreateVariantImageFileDto[] = variantImagesInput.filter( ( item ): boolean => {
+						if ( seenIndexes.has( item.fileIndex ) ) {
+							return false;
+						}
+						seenIndexes.add( item.fileIndex );
+						return true;
+					});
+
+					const normalized = normalizeVariantImages( uniqueInputs );
+
+					await tx.variantImage.createMany({
+						data	: normalized.map( ( item ) => ({
+							variantId	: createdVariant.id,
+							imageId		: createdImageIds[ item.fileIndex ],
+							position	: item.position,
+							isPrimary	: item.isPrimary,
+						}) ),
+					});
+				}
+			}
+
+			if ( attributeOptionIds && attributeOptionIds.length > 0 ) {
+				await tx.productAttribute.createMany({
+					data	: attributeOptionIds.map( ( attributeOptionId: string ) => ({
+						productId	: createdProduct.id,
+						attributeOptionId,
+					}) ),
+				});
+			}
+
+			const fullProduct = await tx.product.findUnique({
+				where	: { id: createdProduct.id },
+				select	: this.#buildProductSelect( true, true ),
+			});
+
+			return this.#mapProductToHydrated( fullProduct, true );
+		});
+	}
+
+
+	async getPoolImages( productId: string ): Promise<ProductImagePoolItem[]> {
+		const product = await this.prisma.product.findUnique({
+			where	: { id: productId },
+			select	: { id: true },
+		});
+
+		if ( !product ) {
+			throw new NotFoundException( `Producto '${ productId }' no encontrado` );
+		}
+
+		return await this.prisma.productImage.findMany({
+			where	: { productId },
+			orderBy	: { createdAt: 'asc' },
+		});
+	}
+
+
+	async addPoolImages(
+		productId: string,
+		files: Express.Multer.File[],
+		altTexts: string[] = [],
+	): Promise<ProductImagePoolItem[]> {
+		const product = await this.prisma.product.findUnique({
+			where	: { id: productId },
+			select	: { id: true },
+		});
+
+		if ( !product ) {
+			throw new NotFoundException( `Producto '${ productId }' no encontrado` );
+		}
+
+		if ( !files || files.length === 0 ) {
+			throw new BadRequestException( 'Debe enviar al menos un archivo de imagen en "files"' );
+		}
+
+		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductImagePoolItem[]> => {
+			const createdImages: ProductImagePoolItem[] = [];
+
+			for ( let idx: number = 0; idx < files.length; idx++ ) {
+				const file: Express.Multer.File = files[ idx ];
+				const url: string = await uploadImageToStorageHook( file, productId );
+
+				const created = await tx.productImage.create({
+					data	: {
+						productId,
+						url,
+						altText	: altTexts[ idx ] || null,
+					},
+				});
+
+				createdImages.push( created );
+			}
+
+			return createdImages;
+		});
+	}
+
+
+	async removePoolImage( productId: string, imageId: string ): Promise<RemoveProductImageResult> {
+		const image = await this.prisma.productImage.findUnique({
+			where	: { id: imageId },
+		});
+
+		if ( !image || image.productId !== productId ) {
+			throw new NotFoundException( `Imagen '${ imageId }' no encontrada para el producto '${ productId }'` );
+		}
+
+		await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<void> => {
+			const primaryAffected = await tx.variantImage.findMany({
+				where	: {
+					imageId,
+					isPrimary	: true,
 				},
-			},
+				select	: { variantId: true },
+			});
+
+			await tx.productImage.delete({
+				where	: { id: imageId },
+			});
+
+			for ( const { variantId } of primaryAffected ) {
+				const remaining = await tx.variantImage.findMany({
+					where	: { variantId },
+					orderBy	: { position: 'asc' },
+				});
+
+				if ( remaining.length > 0 && !remaining.some( ( item ): boolean => item.isPrimary ) ) {
+					await tx.variantImage.update({
+						where	: {
+							variantId_imageId	: {
+								variantId,
+								imageId	: remaining[ 0 ].imageId,
+							},
+						},
+						data	: { isPrimary: true },
+					});
+				}
+			}
 		});
 
-		return rawProducts.map( ( p ) => this.mapProductToHydrated( p ) );
+		await deleteImageFromStorageHook( image.url );
+
+		return {
+			deleted	: true,
+			imageId,
+		};
 	}
 
-	async create( dto: CreateProductDto ): Promise<Product> {
-		return await this.prisma.product.create({
-			data	: dto,
-		});
-	}
 
 	async update( id: string, dto: UpdateProductDto ): Promise<Product> {
 		await this.findBySlug( id );
@@ -312,6 +736,7 @@ export class ProductsService {
 		});
 	}
 
+
 	async remove( id: string ): Promise<Product> {
 		await this.findBySlug( id );
 		return await this.prisma.product.delete({
@@ -319,127 +744,131 @@ export class ProductsService {
 		});
 	}
 
-	private buildCategoryFacets( products: ProductWithRelations[] ): FacetCount[] {
-		const map = new Map<string, FacetCount>();
-		for ( const p of products ) {
-			if ( !p.category ) continue;
-			const { slug, name } = p.category;
-			if ( map.has( slug ) ) {
-				map.get( slug )!.count++;
-			} else {
-				map.set( slug, { value: slug, label: name, count: 1 } );
-			}
-		}
-		return Array.from( map.values() ).sort( ( a, b ) => b.count - a.count );
+
+	async #getProductsForExport( filters: FilterProductsDto ): Promise<any[]> {
+		const where = this.#buildWhereClause( filters );
+		const orderBy = this.#buildOrderBy( filters.sort );
+
+		return await this.prisma.product.findMany({
+			where,
+			orderBy,
+			take	: 5000,
+			select	: {
+				slug			: true,
+				name			: true,
+				gender			: true,
+				basePrice		: true,
+				discountPrice	: true,
+				isActive		: true,
+				createdAt		: true,
+				brand			: {
+					select	: { name: true },
+				},
+				subcategory		: {
+					select	: {
+						name		: true,
+						category	: {
+							select	: { name: true },
+						},
+					},
+				},
+				variants		: {
+					orderBy	: { sizeOrder: 'asc' },
+					select	: {
+						stock		: true,
+						size		: true,
+						colorName	: true,
+						colorFamily	: true,
+					},
+				},
+			},
+		});
 	}
 
-	private buildSubcategoryFacets( products: ProductWithRelations[] ): FacetCount[] {
-		const map = new Map<string, FacetCount>();
-		for ( const p of products ) {
-			if ( !p.subcategory ) continue;
-			const { slug, name } = p.subcategory;
-			if ( map.has( slug ) ) {
-				map.get( slug )!.count++;
-			} else {
-				map.set( slug, { value: slug, label: name, count: 1 } );
-			}
-		}
-		return Array.from( map.values() ).sort( ( a, b ) => b.count - a.count );
+
+	#mapProductsForExport( products: any[] ): ProductExportFormattedItem[] {
+		return products.map( ( p: any ): ProductExportFormattedItem => {
+			const stockTotal: number = ( p.variants || [] ).reduce(
+				( sum: number, v: any ): number => sum + ( Number( v.stock ) || 0 ),
+				0,
+			);
+			const sizes: string = Array.from(
+				new Set( ( p.variants || [] ).map( ( v: any ): string => v.size ).filter( Boolean ) ),
+			).join( ', ' ) || '-';
+			const colors: string = Array.from(
+				new Set( ( p.variants || [] ).map( ( v: any ): string => v.colorName || v.colorFamily ).filter( Boolean ) ),
+			).join( ', ' ) || '-';
+
+			return {
+				slug			: p.slug,
+				name			: p.name || 'Sin nombre',
+				gender			: p.gender || '-',
+				category		: p.subcategory?.category?.name || 'N/A',
+				subcategory		: p.subcategory?.name || 'N/A',
+				brand			: p.brand?.name || 'N/A',
+				basePrice		: `$${ Number( p.basePrice ).toLocaleString( 'es-CL' ) }`,
+				discountPrice	: p.discountPrice ? `$${ Number( p.discountPrice ).toLocaleString( 'es-CL' ) }` : '-',
+				stockTotal,
+				sizes,
+				colors,
+				isActive		: p.isActive ? 'Activo' : 'Inactivo',
+				createdAt		: new Date( p.createdAt ).toLocaleDateString( 'es-CL' ),
+			};
+		});
 	}
 
-	private buildGenderFacets( products: ProductWithRelations[] ): FacetCount[] {
-		const labels: Record<Gender, string> = {
-			HOMBRE	: 'Hombre',
-			MUJER	: 'Mujer',
-			UNISEX	: 'Unisex',
-		};
-		const map = new Map<string, FacetCount>();
-		for ( const p of products ) {
-			const label = labels[ p.gender ] || p.gender;
-			if ( map.has( p.gender ) ) {
-				map.get( p.gender )!.count++;
-			} else {
-				map.set( p.gender, { value: p.gender, label, count: 1 } );
-			}
-		}
-		return Array.from( map.values() ).sort( ( a, b ) => b.count - a.count );
+
+	async exportToExcel( filters: FilterProductsDto ): Promise<Buffer> {
+		const products: any[] = await this.#getProductsForExport( filters );
+		const data: ProductExportFormattedItem[] = this.#mapProductsForExport( products );
+
+		return await this.exportService.generateExcel({
+			sheetName	: 'Productos',
+			columns		: [
+				{ header: 'ID / Slug', key: 'slug', width: 25 },
+				{ header: 'Nombre Prenda', key: 'name', width: 32 },
+				{ header: 'Género', key: 'gender', width: 14 },
+				{ header: 'Categoría', key: 'category', width: 20 },
+				{ header: 'Subcategoría', key: 'subcategory', width: 20 },
+				{ header: 'Marca', key: 'brand', width: 18 },
+				{ header: 'Precio Base', key: 'basePrice', width: 16 },
+				{ header: 'Precio Oferta', key: 'discountPrice', width: 16 },
+				{ header: 'Stock Total', key: 'stockTotal', width: 14 },
+				{ header: 'Tallas', key: 'sizes', width: 20 },
+				{ header: 'Colores', key: 'colors', width: 22 },
+				{ header: 'Estado', key: 'isActive', width: 14 },
+				{ header: 'Fecha Creación', key: 'createdAt', width: 16 },
+			],
+			data,
+		});
 	}
 
-	private buildBrandFacets( products: ProductWithRelations[] ): FacetCount[] {
-		const map = new Map<string, FacetCount>();
-		for ( const p of products ) {
-			if ( !p.brand ) continue;
-			const { slug, name } = p.brand;
-			if ( map.has( slug ) ) {
-				map.get( slug )!.count++;
-			} else {
-				map.set( slug, { value: slug, label: name, count: 1 } );
-			}
-		}
-		return Array.from( map.values() ).sort( ( a, b ) => b.count - a.count );
-	}
 
-	private buildColorFacets( products: ProductWithRelations[] ): ColorFacet[] {
-		const map = new Map<string, ColorFacet>();
-		for ( const p of products ) {
-			const seen = new Set<string>();
-			for ( const v of p.variants ) {
-				if ( seen.has( v.colorFamily ) ) continue;
-				seen.add( v.colorFamily );
-				if ( map.has( v.colorFamily ) ) {
-					map.get( v.colorFamily )!.count++;
-				} else {
-					map.set( v.colorFamily, {
-						value	: v.colorFamily,
-						label	: v.colorName,
-						hex		: v.colorHex,
-						count	: 1,
-					} );
-				}
-			}
-		}
-		return Array.from( map.values() ).sort( ( a, b ) => b.count - a.count );
-	}
+	async exportToPdf( filters: FilterProductsDto ): Promise<Buffer> {
+		const products: any[] = await this.#getProductsForExport( filters );
+		const formatted: ProductExportFormattedItem[] = this.#mapProductsForExport( products );
 
-	private buildSizeFacets( products: ProductWithRelations[] ): FacetCount[] {
-		const map = new Map<string, { label: string; count: number; order: number }>();
-		for ( const p of products ) {
-			const inStock = p.variants.filter( ( v ) => v.stock > 0 );
-			const seen = new Set<string>();
-			for ( const v of inStock ) {
-				if ( seen.has( v.size ) ) continue;
-				seen.add( v.size );
-				if ( map.has( v.size ) ) {
-					map.get( v.size )!.count++;
-				} else {
-					map.set( v.size, { label: v.size, count: 1, order: v.sizeOrder } );
-				}
-			}
-		}
-		return Array.from( map.entries() )
-			.sort( ( [ , a ], [ , b ] ) => a.order - b.order )
-			.map( ( [ value, { label, count } ] ) => ({ value, label, count }) );
-	}
+		const rows: any[][] = formatted.map( ( item: ProductExportFormattedItem ) => [
+			{ text: item.name, fontSize: 8 },
+			{ text: item.gender, fontSize: 7, alignment: 'center' },
+			{ text: item.category, fontSize: 7 },
+			{ text: item.subcategory, fontSize: 7 },
+			{ text: item.brand, fontSize: 7 },
+			{ text: item.basePrice, fontSize: 7, alignment: 'right' },
+			{ text: item.discountPrice, fontSize: 7, alignment: 'right' },
+			{ text: item.stockTotal.toString(), fontSize: 7, alignment: 'center' },
+			{ text: item.sizes, fontSize: 7 },
+			{ text: item.colors, fontSize: 7 },
+			{ text: item.isActive, fontSize: 7, alignment: 'center' },
+		] );
 
-	private buildAttributeFacets( products: ProductWithRelations[] ): Record<string, FacetCount[]> {
-		const result: Record<string, FacetCount[]> = {};
-		for ( const p of products ) {
-			for ( const { definition, option } of p.attributes ) {
-				if ( !definition || !definition.isFilterable || !option ) continue;
-				const slug = definition.slug;
-				if ( !result[ slug ] ) result[ slug ] = [];
-				const existing = result[ slug ].find( ( f ) => f.value === option.filterSlug );
-				if ( existing ) {
-					existing.count++;
-				} else {
-					result[ slug ].push({
-						value	: option.filterSlug,
-						label	: option.displayValue,
-						count	: 1,
-					});
-				}
-			}
-		}
-		return result;
+		return await this.exportService.generatePdf({
+			title			: 'Fashion Glow - Catálogo de Productos',
+			headers			: [ 'Nombre Prenda', 'Género', 'Categoría', 'Subcategoría', 'Marca', 'Precio Base', 'Precio Oferta', 'Stock', 'Tallas', 'Colores', 'Estado' ],
+			widths			: [ '*', 45, 65, 65, 60, 55, 55, 35, 65, 75, 45 ],
+			rows,
+			pageOrientation	: 'landscape',
+			pageSize		: 'A4',
+		});
 	}
 }
