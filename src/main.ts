@@ -1,14 +1,29 @@
 import { NestFactory } from '@nestjs/core';
+import {
+    ValidationPipe,
+    Logger,
+    INestApplication
+} from '@nestjs/common';
+import {
+    DocumentBuilder,
+    SwaggerModule,
+    OpenAPIObject,
+    SwaggerCustomOptions
+}from '@nestjs/swagger';
+
 import { AppModule } from './app.module';
-import { ValidationPipe, Logger, INestApplication } from '@nestjs/common';
-import { DocumentBuilder, SwaggerModule, OpenAPIObject, SwaggerCustomOptions } from '@nestjs/swagger';
+import { ENVS } from './config/envs';
+
 
 async function bootstrap(): Promise<void> {
 	const logger: Logger = new Logger( 'Bootstrap' );
 	const app: INestApplication = await NestFactory.create( AppModule );
 
 	app.setGlobalPrefix( 'api/v1' );
-	app.enableCors();
+	app.enableCors({
+		origin      : ENVS.ALLOWED_ORIGINS,
+		credentials : true,
+	});
 	app.useGlobalPipes(
 		new ValidationPipe({
 			whitelist            : true,
@@ -36,6 +51,7 @@ async function bootstrap(): Promise<void> {
 	logger.log( `🚀 FashionGlow Backend escuchando en http://localhost:${ port }/api/v1` );
 	logger.log( `📑 Swagger disponible en http://localhost:${ port }/api/v1/docs` );
 }
+
 
 bootstrap().catch( ( err: unknown ): void => {
 	console.error( 'Error fatal al iniciar la aplicación:', err );
