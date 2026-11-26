@@ -3,12 +3,12 @@ import * as joi from 'joi';
 
 
 interface EnvVars {
-    PORT            : number;
-    DATABASE_URL    : string;
-    // ALLOWED_ORIGINS : string;
-    // X_SECRET        : string;
+	PORT            : number;
+	DATABASE_URL    : string;
+	ALLOWED_ORIGINS : string;
+	X_SECRET        : string;
 
-    // FILE_UPLOAD_LIMIT           : number;
+	// FILE_UPLOAD_LIMIT           : number;
     // FILE_MANAGER_URL            : string;
     // FILE_MANAGE_DELETE_ENDPOINT : string;
     // FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT : string;
@@ -29,12 +29,12 @@ interface EnvVars {
 
 
 const envsSchema = joi.object({
-    PORT            : joi.number().required(),
-    DATABASE_URL    : joi.string().required(),
-    // ALLOWED_ORIGINS : joi.string().required(),
-    // X_SECRET        : joi.string().required(),
+	PORT            : joi.number().required(),
+	DATABASE_URL    : joi.string().required(),
+	ALLOWED_ORIGINS : joi.string().default( 'http://localhost:5173,http://localhost:5174' ),
+	X_SECRET        : joi.string().default( 'fashion_glow_x_secret_change_me' ),
 
-    // FILE_UPLOAD_LIMIT                       : joi.number().default( 5 ),
+	// FILE_UPLOAD_LIMIT                       : joi.number().default( 5 ),
     // FILE_MANAGER_URL                        : joi.string().required(),
     // FILE_MANAGE_DELETE_ENDPOINT             : joi.string().required(),
     // FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT    : joi.string().required(),
@@ -65,13 +65,12 @@ const envVars: EnvVars = value;
 
 
 export const ENVS = {
-    PORT              : envVars.PORT,
-    DATABASE_URL      : envVars.DATABASE_URL,
-    // ALLOWED_ORIGINS   : envVars.ALLOWED_ORIGINS.split( ',' ),
-    // FILE_UPLOAD_LIMIT : envVars.FILE_UPLOAD_LIMIT,
-    // X_SECRET          : envVars.X_SECRET,
+	PORT            : envVars.PORT,
+	DATABASE_URL    : envVars.DATABASE_URL,
+	ALLOWED_ORIGINS : envVars.ALLOWED_ORIGINS.split( ',' ),
+	X_SECRET        : envVars.X_SECRET,
 
-    // FILE_MANAGER : {
+	// FILE_MANAGER : {
     //     URL                             : envVars.FILE_MANAGER_URL,
     //     DELETE_ENDPOINT                 : envVars.FILE_MANAGE_DELETE_ENDPOINT,
     //     MULTIPLE_UPLOAD_ENDPOINT        : envVars.FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT,
