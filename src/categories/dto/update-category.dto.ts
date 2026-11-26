@@ -9,10 +9,6 @@ export class UpdateCategoryDto {
 	@IsOptional()
 	slug?: string;
 
-	@IsString()
-	@IsOptional()
-	imageUrl?: string;
-
 	@IsBoolean()
 	@IsOptional()
 	isActive?: boolean;
