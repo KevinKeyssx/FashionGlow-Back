@@ -1,15 +1,4 @@
-import { IsString, IsOptional, IsUrl } from 'class-validator';
+import { PartialType } from '@nestjs/swagger';
+import { CreateBrandDto } from './create-brand.dto';
 
-export class UpdateBrandDto {
-	@IsString()
-	@IsOptional()
-	name?: string;
-
-	@IsString()
-	@IsOptional()
-	slug?: string;
-
-	@IsString()
-	@IsOptional()
-	logoUrl?: string;
-}
+export class UpdateBrandDto extends PartialType( CreateBrandDto ) {}
