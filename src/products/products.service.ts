@@ -1,13 +1,18 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 
 import {
 	Product,
 	Gender,
+	ColorFamily,
 	Prisma,
 } from '@prisma/client';
 
 import { PrismaService }        from '../prisma/prisma.service';
 import { ExportService }        from '../common/export/export.service';
+import {
+	FileManagerService,
+	ResponeFileUpload,
+}                               from '../common/file-manager/file-manager.service';
 import { FilterProductsDto }    from './dto/filter-products.dto';
 import {
 	CreateProductDto,
@@ -19,9 +24,13 @@ import {
 	ProductImagePoolItem,
 	hydrateVariantImages,
 	normalizeVariantImages,
-	uploadImageToStorageHook,
-	deleteImageFromStorageHook,
+	extractImageFilename,
+	generateProductSlug,
 }                               from './utils/variant-image.helper';
+import {
+	SizeCandidate,
+	validateSizesCompatibilityWithSubcategory,
+}                               from './utils/subcategory-size.helper';
 
 
 export interface ProductBrandSummary {
@@ -93,6 +102,13 @@ export interface RemoveProductImageResult {
 }
 
 
+export interface DeleteAllVariantsResult {
+	productId				: string;
+	deletedVariantsCount	: number;
+	deletedImagesCount		: number;
+}
+
+
 export interface PaginatedProductsResponse {
 	products	: ProductWithRelations[];
 	totalCount	: number;
@@ -121,9 +137,12 @@ export interface ProductExportFormattedItem {
 
 @Injectable()
 export class ProductsService {
+	readonly #logger: Logger = new Logger( ProductsService.name );
+
 	constructor(
 		private readonly prisma: PrismaService,
 		private readonly exportService: ExportService,
+		private readonly fileManagerService: FileManagerService,
 	) {}
 
 
@@ -182,15 +201,27 @@ export class ProductsService {
 			isActive			: true,
 			createdAt			: true,
 			variants			: {
-				orderBy	: { sizeOrder: 'asc' },
+				orderBy	: {
+					size	: { sortOrder: 'asc' },
+				},
 				select	: {
 					id				: true,
 					sku				: true,
-					size			: true,
-					sizeOrder		: true,
-					colorName		: true,
-					colorFamily		: true,
-					colorHex		: true,
+					size			: {
+						select	: {
+							id			: true,
+							name		: true,
+							sortOrder	: true,
+						},
+					},
+					color			: {
+						select	: {
+							id			: true,
+							name		: true,
+							colorFamily	: true,
+							hex			: true,
+						},
+					},
 					stock			: true,
 					price			: true,
 					discountPrice	: true,
@@ -334,15 +365,24 @@ export class ProductsService {
 		}
 
 		if ( filters.colorFamilies && filters.colorFamilies.length > 0 ) {
-			andConditions.push({
-				variants	: {
-					some	: {
-						colorFamily	: {
-							in	: filters.colorFamilies,
+			const validFamiliesSet: Set<string> = new Set( Object.values( ColorFamily ) );
+			const validFamilies: ColorFamily[] = filters.colorFamilies
+				.map( ( f: string ): string => f.trim().toUpperCase() )
+				.filter( ( f: string ): f is ColorFamily => validFamiliesSet.has( f ) );
+
+			if ( validFamilies.length > 0 ) {
+				andConditions.push({
+					variants	: {
+						some	: {
+							color	: {
+								colorFamily	: {
+									in	: validFamilies,
+								},
+							},
 						},
 					},
-				},
-			});
+				});
+			}
 		}
 
 		if ( filters.sizes && filters.sizes.length > 0 ) {
@@ -350,7 +390,9 @@ export class ProductsService {
 				variants	: {
 					some	: {
 						size	: {
-							in	: filters.sizes,
+							name	: {
+								in	: filters.sizes,
+							},
 						},
 						stock	: {
 							gt	: 0,
@@ -513,109 +555,261 @@ export class ProductsService {
 	}
 
 
+	async #safeDeleteFolder( slug: string ): Promise<void> {
+		try {
+			await this.fileManagerService.deleteFolder( 'products', slug );
+		} catch ( error ) {
+			this.#logger.warn( `No se pudo limpiar la carpeta remota 'products/${ slug }': ${ error instanceof Error ? error.message : String( error ) }` );
+		}
+	}
+
+
+	async #safeDeleteFiles( slug: string, fileNames: string[] ): Promise<void> {
+		if ( fileNames.length === 0 ) {
+			return;
+		}
+
+		try {
+			await this.fileManagerService.deleteFiles( 'products', slug, fileNames );
+		} catch ( error ) {
+			this.#logger.warn( `No se pudieron limpiar archivos remotos en 'products/${ slug }': ${ error instanceof Error ? error.message : String( error ) }` );
+		}
+	}
+
+
+	async #uploadFilesStrict(
+		files: Express.Multer.File[],
+		slug: string,
+		errorCode: string,
+		cleanupMode: 'folder' | 'files',
+	): Promise<string[]> {
+		if ( files.length === 0 ) {
+			return [];
+		}
+
+		let uploaded: ResponeFileUpload[];
+
+		try {
+			uploaded = await this.fileManagerService.uploadMultiple( files, 'products', slug );
+		} catch {
+			if ( cleanupMode === 'folder' ) {
+				await this.#safeDeleteFolder( slug );
+			}
+
+			throw new BadRequestException({
+				message	: 'No se pudieron procesar las imágenes del producto',
+				code	: errorCode,
+			});
+		}
+
+		if ( uploaded.length !== files.length ) {
+			if ( uploaded.length > 0 ) {
+				if ( cleanupMode === 'folder' ) {
+					await this.#safeDeleteFolder( slug );
+				} else {
+					const partialFilenames: string[] = uploaded.map( ( u: ResponeFileUpload ): string => extractImageFilename( u.secure_url ) );
+					await this.#safeDeleteFiles( slug, partialFilenames );
+				}
+			}
+
+			throw new BadRequestException({
+				message	: 'No se pudieron procesar las imágenes del producto',
+				code	: errorCode,
+			});
+		}
+
+		return uploaded.map( ( u: ResponeFileUpload ): string => extractImageFilename( u.secure_url ) );
+	}
+
+
 	async create(
 		dto: CreateProductDto,
 		files: Express.Multer.File[] = [],
 	): Promise<ProductWithRelations> {
-		for ( const variantDto of dto.variants || [] ) {
-			for ( const img of variantDto.images || [] ) {
-				if ( img.fileIndex >= files.length ) {
-					throw new BadRequestException(
-						`El fileIndex ${ img.fileIndex } en la variante '${ variantDto.sku }' excede los ${ files.length } archivo(s) subidos`,
-					);
-				}
-			}
+		const imagesMeta = dto.images || [];
+
+		if ( imagesMeta.length !== files.length ) {
+			throw new BadRequestException({
+				message	: 'La cantidad de elementos en "data.images" debe coincidir exactamente con "files[]"',
+				code	: 'FG-PROD-IMG-003',
+			});
 		}
 
-		const altTextByIndex: Map<number, string | null> = new Map();
+		const tempIdIndexMap: Map<string, number> = new Map();
 
-		( dto.images || [] ).forEach( ( meta, idx: number ): void => {
-			if ( meta.altText !== undefined ) {
-				altTextByIndex.set( idx, meta.altText );
+		imagesMeta.forEach( ( meta, idx: number ): void => {
+			if ( tempIdIndexMap.has( meta.tempId ) ) {
+				throw new BadRequestException({
+					message	: `El tempId '${ meta.tempId }' está duplicado en "data.images"`,
+					code	: 'FG-PROD-IMG-004',
+				});
 			}
+
+			tempIdIndexMap.set( meta.tempId, idx );
 		});
 
-		for ( const variantDto of dto.variants || [] ) {
+		const variantsInput = dto.variants || [];
+		const comboSet: Set<string> = new Set();
+		const colorIdSet: Set<string> = new Set();
+		const sizeIdSet: Set<string> = new Set();
+
+		for ( const variantDto of variantsInput ) {
+			const comboKey: string = `${ variantDto.colorId }|${ variantDto.sizeId }`;
+
+			if ( comboSet.has( comboKey ) ) {
+				throw new BadRequestException({
+					message	: `Combinación duplicada de color y talla en la variante '${ variantDto.sku }'`,
+					code	: 'FG-PROD-VAR-001',
+				});
+			}
+
+			comboSet.add( comboKey );
+			colorIdSet.add( variantDto.colorId );
+			sizeIdSet.add( variantDto.sizeId );
+
 			for ( const img of variantDto.images || [] ) {
-				if ( img.altText !== undefined && !altTextByIndex.has( img.fileIndex ) ) {
-					altTextByIndex.set( img.fileIndex, img.altText );
+				if ( !tempIdIndexMap.has( img.tempId ) ) {
+					throw new BadRequestException({
+						message	: `El tempId '${ img.tempId }' en la variante '${ variantDto.sku }' no corresponde a ninguna imagen enviada`,
+						code	: 'FG-PROD-IMG-005',
+					});
 				}
 			}
 		}
+
+		if ( variantsInput.length > 0 ) {
+			const [ validColors, validSizes ] = await Promise.all([
+				this.prisma.color.findMany({
+					where	: {
+						id			: { in: Array.from( colorIdSet ) },
+						isActive	: true,
+					},
+					select	: { id: true },
+				}),
+				this.prisma.size.findMany({
+					where	: {
+						id			: { in: Array.from( sizeIdSet ) },
+						isActive	: true,
+					},
+					select	: { id: true, name: true },
+				}),
+			]);
+
+			if ( validColors.length !== colorIdSet.size ) {
+				throw new BadRequestException({
+					message	: 'Uno o más colorId especificados en las variantes no existen o están inactivos',
+					code	: 'FG-PROD-VAR-002',
+				});
+			}
+
+			if ( validSizes.length !== sizeIdSet.size ) {
+				throw new BadRequestException({
+					message	: 'Uno o más sizeId especificados en las variantes no existen o están inactivos',
+					code	: 'FG-PROD-VAR-003',
+				});
+			}
+
+			const compatibility = await validateSizesCompatibilityWithSubcategory(
+				this.prisma,
+				dto.subcategoryId,
+				validSizes,
+			);
+
+			if ( !compatibility.compatible ) {
+				throw new BadRequestException({
+					message	: `La(s) talla(s) (${ compatibility.incompatibleSizeNames.join( ', ' ) }) no están permitidas para la subcategoría '${ compatibility.subcategoryName }'`,
+					code	: 'FG-PROD-VAR-004',
+				});
+			}
+		} else {
+			await validateSizesCompatibilityWithSubcategory( this.prisma, dto.subcategoryId, [] );
+		}
+
+		const slug: string = generateProductSlug( dto.name );
+		const uploadedFilenames: string[] = await this.#uploadFilesStrict( files, slug, 'FG-PROD-IMG-001', 'folder' );
 
 		const { images: _imagesMeta, variants, attributeOptionIds, ...productData } = dto;
 
-		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductWithRelations> => {
-			const createdProduct = await tx.product.create({
-				data	: productData,
-			});
-
-			const createdImageIds: string[] = [];
-
-			for ( let idx: number = 0; idx < files.length; idx++ ) {
-				const file: Express.Multer.File = files[ idx ];
-				const url: string = await uploadImageToStorageHook( file, createdProduct.id );
-
-				const createdImage = await tx.productImage.create({
+		try {
+			return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductWithRelations> => {
+				const createdProduct = await tx.product.create({
 					data	: {
-						productId	: createdProduct.id,
-						url,
-						altText		: altTextByIndex.get( idx ) ?? null,
+						...productData,
+						slug,
 					},
 				});
 
-				createdImageIds.push( createdImage.id );
-			}
+				const createdImageIdByTempId: Map<string, string> = new Map();
 
-			for ( const variantDto of variants || [] ) {
-				const { images: variantImagesInput, ...variantData } = variantDto;
+				for ( let idx: number = 0; idx < uploadedFilenames.length; idx++ ) {
+					const meta = imagesMeta[ idx ];
 
-				const createdVariant = await tx.productVariant.create({
-					data	: {
-						...variantData,
-						productId	: createdProduct.id,
-					},
-				});
-
-				if ( variantImagesInput && variantImagesInput.length > 0 ) {
-					const seenIndexes: Set<number> = new Set();
-					const uniqueInputs: CreateVariantImageFileDto[] = variantImagesInput.filter( ( item ): boolean => {
-						if ( seenIndexes.has( item.fileIndex ) ) {
-							return false;
-						}
-						seenIndexes.add( item.fileIndex );
-						return true;
+					const createdImage = await tx.productImage.create({
+						data	: {
+							productId	: createdProduct.id,
+							url			: uploadedFilenames[ idx ],
+							altText		: meta.altText ?? null,
+						},
 					});
 
-					const normalized = normalizeVariantImages( uniqueInputs );
+					createdImageIdByTempId.set( meta.tempId, createdImage.id );
+				}
 
-					await tx.variantImage.createMany({
-						data	: normalized.map( ( item ) => ({
-							variantId	: createdVariant.id,
-							imageId		: createdImageIds[ item.fileIndex ],
-							position	: item.position,
-							isPrimary	: item.isPrimary,
+				for ( const variantDto of variants || [] ) {
+					const { images: variantImagesInput, ...variantData } = variantDto;
+
+					const createdVariant = await tx.productVariant.create({
+						data	: {
+							...variantData,
+							productId	: createdProduct.id,
+						},
+					});
+
+					if ( variantImagesInput && variantImagesInput.length > 0 ) {
+						const seenTempIds: Set<string> = new Set();
+						const uniqueInputs: CreateVariantImageFileDto[] = variantImagesInput.filter( ( item ): boolean => {
+							if ( seenTempIds.has( item.tempId ) ) {
+								return false;
+							}
+							seenTempIds.add( item.tempId );
+							return true;
+						});
+
+						const normalized = normalizeVariantImages( uniqueInputs );
+
+						await tx.variantImage.createMany({
+							data	: normalized.map( ( item ) => ({
+								variantId	: createdVariant.id,
+								imageId		: createdImageIdByTempId.get( item.tempId )!,
+								position	: item.position,
+								isPrimary	: item.isPrimary,
+							}) ),
+						});
+					}
+				}
+
+				if ( attributeOptionIds && attributeOptionIds.length > 0 ) {
+					await tx.productAttribute.createMany({
+						data	: attributeOptionIds.map( ( attributeOptionId: string ) => ({
+							productId	: createdProduct.id,
+							attributeOptionId,
 						}) ),
 					});
 				}
-			}
 
-			if ( attributeOptionIds && attributeOptionIds.length > 0 ) {
-				await tx.productAttribute.createMany({
-					data	: attributeOptionIds.map( ( attributeOptionId: string ) => ({
-						productId	: createdProduct.id,
-						attributeOptionId,
-					}) ),
+				const fullProduct = await tx.product.findUnique({
+					where	: { id: createdProduct.id },
+					select	: this.#buildProductSelect( true, true ),
 				});
-			}
 
-			const fullProduct = await tx.product.findUnique({
-				where	: { id: createdProduct.id },
-				select	: this.#buildProductSelect( true, true ),
+				return this.#mapProductToHydrated( fullProduct, true );
 			});
-
-			return this.#mapProductToHydrated( fullProduct, true );
-		});
+		} catch ( error ) {
+			if ( uploadedFilenames.length > 0 ) {
+				await this.#safeDeleteFolder( slug );
+			}
+			throw error;
+		}
 	}
 
 
@@ -643,7 +837,10 @@ export class ProductsService {
 	): Promise<ProductImagePoolItem[]> {
 		const product = await this.prisma.product.findUnique({
 			where	: { id: productId },
-			select	: { id: true },
+			select	: {
+				id		: true,
+				slug	: true,
+			},
 		});
 
 		if ( !product ) {
@@ -654,32 +851,44 @@ export class ProductsService {
 			throw new BadRequestException( 'Debe enviar al menos un archivo de imagen en "files"' );
 		}
 
-		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductImagePoolItem[]> => {
-			const createdImages: ProductImagePoolItem[] = [];
+		const uploadedFilenames: string[] = await this.#uploadFilesStrict( files, product.slug, 'FG-PROD-IMG-002', 'files' );
 
-			for ( let idx: number = 0; idx < files.length; idx++ ) {
-				const file: Express.Multer.File = files[ idx ];
-				const url: string = await uploadImageToStorageHook( file, productId );
+		try {
+			return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductImagePoolItem[]> => {
+				const createdImages: ProductImagePoolItem[] = [];
 
-				const created = await tx.productImage.create({
-					data	: {
-						productId,
-						url,
-						altText	: altTexts[ idx ] || null,
-					},
-				});
+				for ( let idx: number = 0; idx < uploadedFilenames.length; idx++ ) {
+					const created = await tx.productImage.create({
+						data	: {
+							productId,
+							url		: uploadedFilenames[ idx ],
+							altText	: altTexts[ idx ] || null,
+						},
+					});
 
-				createdImages.push( created );
-			}
+					createdImages.push( created );
+				}
 
-			return createdImages;
-		});
+				return createdImages;
+			});
+		} catch ( error ) {
+			await this.#safeDeleteFiles( product.slug, uploadedFilenames );
+			throw error;
+		}
 	}
 
 
 	async removePoolImage( productId: string, imageId: string ): Promise<RemoveProductImageResult> {
 		const image = await this.prisma.productImage.findUnique({
 			where	: { id: imageId },
+			select	: {
+				id			: true,
+				productId	: true,
+				url			: true,
+				product		: {
+					select	: { slug: true },
+				},
+			},
 		});
 
 		if ( !image || image.productId !== productId ) {
@@ -719,7 +928,9 @@ export class ProductsService {
 			}
 		});
 
-		await deleteImageFromStorageHook( image.url );
+		if ( image.product?.slug && !image.url.startsWith( 'http' ) ) {
+			await this.fileManagerService.deleteOneFile( 'products', image.product.slug, image.url );
+		}
 
 		return {
 			deleted	: true,
@@ -728,20 +939,193 @@ export class ProductsService {
 	}
 
 
-	async update( id: string, dto: UpdateProductDto ): Promise<Product> {
-		await this.findBySlug( id );
-		return await this.prisma.product.update({
-			where	: { id },
-			data	: dto,
+	async update( id: string, dto: UpdateProductDto ): Promise<ProductWithRelations> {
+		const existing = await this.findBySlug( id, true );
+		const { attributeOptionIds, ...productData } = dto;
+
+		if ( dto.subcategoryId !== undefined && dto.subcategoryId !== existing.subcategory?.id ) {
+			const existingVariants = await this.prisma.productVariant.findMany({
+				where	: { productId: existing.id },
+				select	: {
+					size	: {
+						select	: {
+							id		: true,
+							name	: true,
+						},
+					},
+				},
+			});
+
+			const uniqueSizesMap: Map<string, SizeCandidate> = new Map();
+			for ( const variant of existingVariants ) {
+				if ( !uniqueSizesMap.has( variant.size.id ) ) {
+					uniqueSizesMap.set( variant.size.id, variant.size );
+				}
+			}
+
+			const compatibility = await validateSizesCompatibilityWithSubcategory(
+				this.prisma,
+				dto.subcategoryId,
+				Array.from( uniqueSizesMap.values() ),
+			);
+
+			if ( !compatibility.compatible ) {
+				throw new BadRequestException(
+					`No se puede cambiar a esta subcategoría porque el producto tiene tallas asignadas (${ compatibility.incompatibleSizeNames.join( ', ' ) }) que no pertenecen a ${ compatibility.subcategoryName }. Elimina las variantes primero o crea un producto nuevo`,
+				);
+			}
+		}
+
+		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductWithRelations> => {
+			const updated = await tx.product.update({
+				where	: { id: existing.id },
+				data	: productData,
+			});
+
+			if ( attributeOptionIds !== undefined ) {
+				await tx.productAttribute.deleteMany({
+					where	: { productId: existing.id },
+				});
+
+				if ( attributeOptionIds.length > 0 ) {
+					const uniqueOptionIds: string[] = Array.from( new Set( attributeOptionIds ) );
+					await tx.productAttribute.createMany({
+						data	: uniqueOptionIds.map( ( attributeOptionId: string ) => ({
+							productId	: existing.id,
+							attributeOptionId,
+						}) ),
+					});
+				}
+			}
+
+			if ( dto.basePrice !== undefined || dto.discountPrice !== undefined ) {
+				const variants = await tx.productVariant.findMany({
+					where	: { productId: existing.id },
+					select	: {
+						price			: true,
+						discountPrice	: true,
+					},
+				});
+
+				const fallbackPrice: number = updated.discountPrice ?? updated.basePrice;
+				const effectivePrices: number[] = variants.length > 0
+					? variants.map( ( v ): number => v.discountPrice ?? v.price ?? fallbackPrice )
+					: [ fallbackPrice ];
+				const calculatedMin: number = Math.min( ...effectivePrices );
+
+				if ( calculatedMin !== updated.minEffectivePrice ) {
+					await tx.product.update({
+						where	: { id: existing.id },
+						data	: { minEffectivePrice: calculatedMin },
+					});
+				}
+			}
+
+			const fullProduct = await tx.product.findUnique({
+				where	: { id: existing.id },
+				select	: this.#buildProductSelect( true, true ),
+			});
+
+			return this.#mapProductToHydrated( fullProduct, true );
 		});
 	}
 
 
-	async remove( id: string ): Promise<Product> {
-		await this.findBySlug( id );
-		return await this.prisma.product.delete({
-			where	: { id },
+	async deleteAllVariants( id: string ): Promise<DeleteAllVariantsResult> {
+		const product = await this.prisma.product.findFirst({
+			where	: {
+				OR	: [
+					{ id },
+					{ slug: id },
+				],
+			},
+			select	: {
+				id				: true,
+				slug			: true,
+				basePrice		: true,
+				discountPrice	: true,
+				images			: {
+					select	: { url: true },
+				},
+			},
 		});
+
+		if ( !product ) {
+			throw new NotFoundException( `Producto '${ id }' no encontrado` );
+		}
+
+		const { deletedVariantsCount, deletedImagesCount } = await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ) => {
+			const deletedVariants = await tx.productVariant.deleteMany({
+				where	: { productId: product.id },
+			});
+
+			const deletedImages = await tx.productImage.deleteMany({
+				where	: { productId: product.id },
+			});
+
+			await tx.product.update({
+				where	: { id: product.id },
+				data	: {
+					minEffectivePrice	: product.discountPrice ?? product.basePrice,
+				},
+			});
+
+			return {
+				deletedVariantsCount	: deletedVariants.count,
+				deletedImagesCount		: deletedImages.count,
+			};
+		});
+
+		const hasCloudinaryImages: boolean = product.images.some( ( img ): boolean => !img.url.startsWith( 'http' ) );
+		if ( hasCloudinaryImages ) {
+			await this.#safeDeleteFolder( product.slug );
+		}
+
+		return {
+			productId				: product.id,
+			deletedVariantsCount,
+			deletedImagesCount,
+		};
+	}
+
+
+	async remove( id: string ): Promise<Product> {
+		const product = await this.prisma.product.findFirst({
+			where	: {
+				OR	: [
+					{ id },
+					{ slug: id },
+				],
+			},
+			select	: {
+				id		: true,
+				slug	: true,
+				images	: {
+					select	: { url: true },
+				},
+			},
+		});
+
+		if ( !product ) {
+			throw new NotFoundException( `Producto '${ id }' no encontrado` );
+		}
+
+		const deletedProduct = await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<Product> => {
+			await tx.productImage.deleteMany({
+				where	: { productId: product.id },
+			});
+
+			return await tx.product.delete({
+				where	: { id: product.id },
+			});
+		});
+
+		const hasCloudinaryImages: boolean = product.images.some( ( img ): boolean => !img.url.startsWith( 'http' ) );
+		if ( hasCloudinaryImages ) {
+			await this.fileManagerService.deleteFolder( 'products', product.slug );
+		}
+
+		return deletedProduct;
 	}
 
 
@@ -773,12 +1157,20 @@ export class ProductsService {
 					},
 				},
 				variants		: {
-					orderBy	: { sizeOrder: 'asc' },
+					orderBy	: {
+						size	: { sortOrder: 'asc' },
+					},
 					select	: {
-						stock		: true,
-						size		: true,
-						colorName	: true,
-						colorFamily	: true,
+						stock	: true,
+						size	: {
+							select	: { name: true },
+						},
+						color	: {
+							select	: {
+								name		: true,
+								colorFamily	: true,
+							},
+						},
 					},
 				},
 			},
@@ -793,10 +1185,10 @@ export class ProductsService {
 				0,
 			);
 			const sizes: string = Array.from(
-				new Set( ( p.variants || [] ).map( ( v: any ): string => v.size ).filter( Boolean ) ),
+				new Set( ( p.variants || [] ).map( ( v: any ): string => v.size?.name ).filter( Boolean ) ),
 			).join( ', ' ) || '-';
 			const colors: string = Array.from(
-				new Set( ( p.variants || [] ).map( ( v: any ): string => v.colorName || v.colorFamily ).filter( Boolean ) ),
+				new Set( ( p.variants || [] ).map( ( v: any ): string => v.color?.name || v.color?.colorFamily ).filter( Boolean ) ),
 			).join( ', ' ) || '-';
 
 			return {
