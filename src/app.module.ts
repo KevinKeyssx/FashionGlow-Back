@@ -6,6 +6,8 @@ import { PrismaModule }                 from './prisma/prisma.module';
 import { CategoriesModule }             from './categories/categories.module';
 import { SubcategoriesModule }          from './subcategories/subcategories.module';
 import { BrandsModule }                 from './brands/brands.module';
+import { ColorsModule }                 from './colors/colors.module';
+import { SizesModule }                  from './sizes/sizes.module';
 import { ProductsModule }               from './products/products.module';
 import { VariantsModule }               from './variants/variants.module';
 import { SeedModule }                   from './seed/seed.module';
@@ -25,6 +27,8 @@ import { AttributeOptionsModule }       from './attribute-options/attribute-opti
 		CategoriesModule,
 		SubcategoriesModule,
 		BrandsModule,
+		ColorsModule,
+		SizesModule,
 		ProductsModule,
 		VariantsModule,
 		AttributeDefinitionsModule,
