@@ -4,14 +4,31 @@ import {
 	BadRequestException,
 	ConflictException,
 } from '@nestjs/common';
+
 import { Prisma } from '@prisma/client';
 
-import { PrismaService } from '../prisma/prisma.service';
 import {
-	VariantImageResponse,
+    VariantImageResponse,
+	VariantColorSummary,
+	VariantSizeSummary,
+	ProductVariantWithImages,
 	hydrateVariantImages,
-} from '../products/utils/variant-image.helper';
-import { AddVariantImageDto, UpdateVariantImageDto } from './dto/variant-image.dto';
+	normalizeVariantImages,
+}                                                       from '../products/utils/variant-image.helper';
+import {
+    CreateExistingVariantDto,
+    UpdateExistingVariantDto
+}                                                       from './dto/variant.dto';
+import { PrismaService }                                from '../prisma/prisma.service';
+import { validateSizesCompatibilityWithSubcategory }    from '../products/utils/subcategory-size.helper';
+import { AddVariantImageDto, UpdateVariantImageDto }    from './dto/variant-image.dto';
+
+
+export interface DeleteVariantResult {
+	deleted   : boolean;
+	variantId : string;
+}
+
 
 export interface VariantImagesPayload {
 	variantId    : string;
@@ -19,18 +36,16 @@ export interface VariantImagesPayload {
 	images       : VariantImageResponse[];
 }
 
-export interface VariantColorOption {
-	colorFamily : string;
-	colorName   : string;
-	colorHex    : string;
-	count       : number;
+
+export interface VariantColorOption extends VariantColorSummary {
+	count	: number;
 }
 
-export interface VariantSizeOption {
-	size      : string;
-	sizeOrder : number;
-	count     : number;
+
+export interface VariantSizeOption extends VariantSizeSummary {
+	count	: number;
 }
+
 
 @Injectable()
 export class VariantsService {
@@ -62,6 +77,328 @@ export class VariantsService {
 			variantId,
 			primaryImage,
 			images,
+		};
+	}
+
+	async #recalculateProductMinPrice(
+		productId: string,
+		tx: Prisma.TransactionClient = this.prisma,
+	): Promise<void> {
+		const product = await tx.product.findUnique({
+			where	: { id: productId },
+			select	: {
+				id				: true,
+				basePrice		: true,
+				discountPrice	: true,
+				variants		: {
+					select	: {
+						price			: true,
+						discountPrice	: true,
+					},
+				},
+			},
+		});
+
+		if ( !product ) {
+			return;
+		}
+
+		const fallbackPrice: number = product.discountPrice ?? product.basePrice;
+		const effectivePrices: number[] = product.variants.length > 0
+			? product.variants.map( ( v ): number => v.discountPrice ?? v.price ?? fallbackPrice )
+			: [ fallbackPrice ];
+		const minEffectivePrice: number = Math.min( ...effectivePrices );
+
+		await tx.product.update({
+			where	: { id: productId },
+			data	: { minEffectivePrice },
+		});
+	}
+
+	async #getHydratedVariant(
+		variantId: string,
+		tx: Prisma.TransactionClient = this.prisma,
+	): Promise<ProductVariantWithImages> {
+		const variant = await tx.productVariant.findUnique({
+			where	: { id: variantId },
+			select	: {
+				id				: true,
+				productId		: true,
+				sku				: true,
+				size			: {
+					select	: {
+						id			: true,
+						name		: true,
+						sortOrder	: true,
+					},
+				},
+				color			: {
+					select	: {
+						id			: true,
+						name		: true,
+						colorFamily	: true,
+						hex			: true,
+					},
+				},
+				stock			: true,
+				price			: true,
+				discountPrice	: true,
+				createdAt		: true,
+				updatedAt		: true,
+				images			: {
+					orderBy	: { position: 'asc' },
+					select	: {
+						position	: true,
+						isPrimary	: true,
+						image		: {
+							select	: {
+								id		: true,
+								url		: true,
+								altText	: true,
+							},
+						},
+					},
+				},
+			},
+		});
+
+		if ( !variant ) {
+			throw new NotFoundException( `Variante '${ variantId }' no encontrada` );
+		}
+
+		const { primaryImage, images } = hydrateVariantImages( variant.images );
+
+		return {
+			id				: variant.id,
+			productId		: variant.productId,
+			sku				: variant.sku,
+			size			: variant.size,
+			color			: variant.color,
+			stock			: variant.stock,
+			price			: variant.price,
+			discountPrice	: variant.discountPrice,
+			createdAt		: variant.createdAt,
+			updatedAt		: variant.updatedAt,
+			primaryImage,
+			images,
+		};
+	}
+
+	async #validateColorAndSize( colorId?: string, sizeId?: string, subcategoryId?: string ): Promise<void> {
+		const [ color, size ] = await Promise.all([
+			colorId
+				? this.prisma.color.findUnique({
+					where	: { id: colorId },
+					select	: { id: true, isActive: true },
+				})
+				: Promise.resolve( null ),
+			sizeId
+				? this.prisma.size.findUnique({
+					where	: { id: sizeId },
+					select	: { id: true, name: true, isActive: true },
+				})
+				: Promise.resolve( null ),
+		]);
+
+		if ( colorId && ( !color || !color.isActive ) ) {
+			throw new BadRequestException( `El color '${ colorId }' no existe o está inactivo` );
+		}
+
+		if ( sizeId && ( !size || !size.isActive ) ) {
+			throw new BadRequestException( `La talla '${ sizeId }' no existe o está inactiva` );
+		}
+
+		if ( size && subcategoryId ) {
+			const compatibility = await validateSizesCompatibilityWithSubcategory(
+				this.prisma,
+				subcategoryId,
+				[ { id: size.id, name: size.name } ],
+			);
+
+			if ( !compatibility.compatible ) {
+				throw new BadRequestException(
+					`La talla '${ size.name }' no está permitida para la subcategoría '${ compatibility.subcategoryName }'`,
+				);
+			}
+		}
+	}
+
+	async createVariant( dto: CreateExistingVariantDto ): Promise<ProductVariantWithImages> {
+		const [ product, duplicateSku, duplicateCombo ] = await Promise.all([
+			this.prisma.product.findUnique({
+				where	: { id: dto.productId },
+				select	: { id: true, subcategoryId: true },
+			}),
+			this.prisma.productVariant.findUnique({
+				where	: { sku: dto.sku.trim() },
+				select	: { id: true },
+			}),
+			this.prisma.productVariant.findUnique({
+				where	: {
+					productId_colorId_sizeId	: {
+						productId	: dto.productId,
+						colorId		: dto.colorId,
+						sizeId		: dto.sizeId,
+					},
+				},
+				select	: { id: true },
+			}),
+		]);
+
+		if ( !product ) {
+			throw new NotFoundException( `Producto '${ dto.productId }' no encontrado` );
+		}
+
+		if ( duplicateSku ) {
+			throw new ConflictException( `Ya existe una variante con el SKU '${ dto.sku }'` );
+		}
+
+		if ( duplicateCombo ) {
+			throw new ConflictException( 'Ya existe una variante con esa misma combinación de color y talla en el producto' );
+		}
+
+		await this.#validateColorAndSize( dto.colorId, dto.sizeId, product.subcategoryId );
+
+		const { images: imagesInput, ...variantData } = dto;
+
+		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductVariantWithImages> => {
+			const createdVariant = await tx.productVariant.create({
+				data	: {
+					...variantData,
+					sku	: variantData.sku.trim(),
+				},
+			});
+
+			if ( imagesInput && imagesInput.length > 0 ) {
+				const uniqueImageIds: string[] = Array.from( new Set( imagesInput.map( ( i ): string => i.imageId ) ) );
+				const validImages = await tx.productImage.findMany({
+					where	: {
+						id			: { in: uniqueImageIds },
+						productId	: dto.productId,
+					},
+					select	: { id: true },
+				});
+
+				const validSet: Set<string> = new Set( validImages.map( ( img ): string => img.id ) );
+				const normalized = normalizeVariantImages(
+					imagesInput
+						.filter( ( item ): boolean => validSet.has( item.imageId ) )
+						.map( ( item, index: number ) => ({
+							imageId		: item.imageId,
+							position	: item.position ?? index,
+							isPrimary	: Boolean( item.isPrimary ),
+						}) )
+				);
+
+				if ( normalized.length > 0 ) {
+					await tx.variantImage.createMany({
+						data	: normalized.map( ( item ) => ({
+							variantId	: createdVariant.id,
+							imageId		: item.imageId,
+							position	: item.position,
+							isPrimary	: item.isPrimary,
+						}) ),
+					});
+				}
+			}
+
+			await this.#recalculateProductMinPrice( dto.productId, tx );
+
+			return await this.#getHydratedVariant( createdVariant.id, tx );
+		});
+	}
+
+	async updateVariant( variantId: string, dto: UpdateExistingVariantDto ): Promise<ProductVariantWithImages> {
+		const existing = await this.prisma.productVariant.findUnique({
+			where	: { id: variantId },
+			select	: {
+				id			: true,
+				productId	: true,
+				sku			: true,
+				colorId		: true,
+				sizeId		: true,
+				product		: {
+					select	: { subcategoryId: true },
+				},
+			},
+		});
+
+		if ( !existing ) {
+			throw new NotFoundException( `Variante '${ variantId }' no encontrada` );
+		}
+
+		if ( dto.sku && dto.sku.trim() !== existing.sku ) {
+			const duplicate = await this.prisma.productVariant.findUnique({
+				where	: { sku: dto.sku.trim() },
+				select	: { id: true },
+			});
+
+			if ( duplicate ) {
+				throw new ConflictException( `Ya existe una variante con el SKU '${ dto.sku }'` );
+			}
+		}
+
+		await this.#validateColorAndSize( dto.colorId, dto.sizeId, existing.product.subcategoryId );
+
+		const targetColorId: string = dto.colorId ?? existing.colorId;
+		const targetSizeId: string = dto.sizeId ?? existing.sizeId;
+
+		if ( targetColorId !== existing.colorId || targetSizeId !== existing.sizeId ) {
+			const duplicateCombo = await this.prisma.productVariant.findUnique({
+				where	: {
+					productId_colorId_sizeId	: {
+						productId	: existing.productId,
+						colorId		: targetColorId,
+						sizeId		: targetSizeId,
+					},
+				},
+				select	: { id: true },
+			});
+
+			if ( duplicateCombo ) {
+				throw new ConflictException( 'Ya existe otra variante con esa misma combinación de color y talla en el producto' );
+			}
+		}
+
+		return await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<ProductVariantWithImages> => {
+			await tx.productVariant.update({
+				where	: { id: variantId },
+				data	: {
+					...dto,
+					...( dto.sku ? { sku: dto.sku.trim() } : {} ),
+				},
+			});
+
+			await this.#recalculateProductMinPrice( existing.productId, tx );
+
+			return await this.#getHydratedVariant( variantId, tx );
+		});
+	}
+
+	async deleteVariant( variantId: string ): Promise<DeleteVariantResult> {
+		const existing = await this.prisma.productVariant.findUnique({
+			where	: { id: variantId },
+			select	: {
+				id			: true,
+				productId	: true,
+			},
+		});
+
+		if ( !existing ) {
+			throw new NotFoundException( `Variante '${ variantId }' no encontrada` );
+		}
+
+		await this.prisma.$transaction( async ( tx: Prisma.TransactionClient ): Promise<void> => {
+			await tx.productVariant.delete({
+				where	: { id: variantId },
+			});
+
+			await this.#recalculateProductMinPrice( existing.productId, tx );
+		});
+
+		return {
+			deleted	: true,
+			variantId,
 		};
 	}
 
@@ -235,49 +572,90 @@ export class VariantsService {
 	}
 
 	async getColors(): Promise<VariantColorOption[]> {
-		const groups = await this.prisma.productVariant.groupBy({
-			by    : [ 'colorFamily', 'colorName', 'colorHex' ],
-			where : {
-				product : {
-					isActive : true,
+		const colors = await this.prisma.color.findMany({
+			where	: {
+				isActive	: true,
+				variants	: {
+					some	: {
+						product	: {
+							isActive	: true,
+						},
+					},
 				},
 			},
-			_count : {
-				id : true,
+			select	: {
+				id			: true,
+				name		: true,
+				colorFamily	: true,
+				hex			: true,
+				_count		: {
+					select	: {
+						variants	: {
+							where	: {
+								product	: {
+									isActive	: true,
+								},
+							},
+						},
+					},
+				},
 			},
-			orderBy : {
-				colorFamily : 'asc',
-			},
+			orderBy	: [
+				{ colorFamily	: 'asc' },
+				{ name			: 'asc' },
+			],
 		});
 
-		return groups.map( ( g ): VariantColorOption => ({
-			colorFamily : g.colorFamily,
-			colorName   : g.colorName,
-			colorHex    : g.colorHex,
-			count       : g._count.id,
+		return colors.map( ( c ): VariantColorOption => ({
+			id			: c.id,
+			name		: c.name,
+			colorFamily	: c.colorFamily,
+			hex			: c.hex,
+			count		: c._count.variants,
 		}) );
 	}
 
-	async getSizes(): Promise<VariantSizeOption[]> {
-		const groups = await this.prisma.productVariant.groupBy({
-			by    : [ 'size', 'sizeOrder' ],
-			where : {
-				product : {
-					isActive : true,
+	async getSizes( subcategoryId?: string, subcategorySlug?: string ): Promise<VariantSizeOption[]> {
+		const productFilter: Prisma.ProductWhereInput = {
+			isActive	: true,
+			...( subcategoryId ? { subcategoryId } : {} ),
+			...( subcategorySlug ? { subcategory: { slug: subcategorySlug } } : {} ),
+		};
+
+		const sizes = await this.prisma.size.findMany({
+			where	: {
+				isActive	: true,
+				variants	: {
+					some	: {
+						product	: productFilter,
+					},
 				},
 			},
-			_count : {
-				id : true,
+			select	: {
+				id			: true,
+				name		: true,
+				sortOrder	: true,
+				_count		: {
+					select	: {
+						variants	: {
+							where	: {
+								product	: productFilter,
+							},
+						},
+					},
+				},
 			},
-			orderBy : {
-				sizeOrder : 'asc',
-			},
+			orderBy	: [
+				{ sortOrder	: 'asc' },
+				{ name		: 'asc' },
+			],
 		});
 
-		return groups.map( ( g ): VariantSizeOption => ({
-			size      : g.size,
-			sizeOrder : g.sizeOrder,
-			count     : g._count.id,
+		return sizes.map( ( s ): VariantSizeOption => ({
+			id			: s.id,
+			name		: s.name,
+			sortOrder	: s.sortOrder,
+			count		: s._count.variants,
 		}) );
 	}
 }
