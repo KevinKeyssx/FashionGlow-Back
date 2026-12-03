@@ -13,9 +13,9 @@ import { Type } from 'class-transformer';
 import { Gender } from '@prisma/client';
 
 export class CreateVariantImageFileDto {
-	@IsInt()
-	@Min( 0 )
-	fileIndex: number;
+	@IsString()
+	@IsNotEmpty()
+	tempId: string;
 
 	@IsInt()
 	@Min( 0 )
@@ -23,13 +23,13 @@ export class CreateVariantImageFileDto {
 
 	@IsBoolean()
 	isPrimary: boolean;
-
-	@IsOptional()
-	@IsString()
-	altText?: string;
 }
 
 export class CreateProductImageMetaDto {
+	@IsString()
+	@IsNotEmpty()
+	tempId: string;
+
 	@IsOptional()
 	@IsString()
 	altText?: string;
@@ -42,22 +42,11 @@ export class CreateProductVariantDto {
 
 	@IsString()
 	@IsNotEmpty()
-	size: string;
-
-	@IsInt()
-	sizeOrder: number;
+	sizeId: string;
 
 	@IsString()
 	@IsNotEmpty()
-	colorName: string;
-
-	@IsString()
-	@IsNotEmpty()
-	colorFamily: string;
-
-	@IsString()
-	@IsNotEmpty()
-	colorHex: string;
+	colorId: string;
 
 	@IsInt()
 	@Min( 0 )
@@ -92,10 +81,6 @@ export class CreateProductDto {
 	@IsString()
 	@IsNotEmpty()
 	name: string;
-
-	@IsString()
-	@IsNotEmpty()
-	slug: string;
 
 	@IsString()
 	@IsNotEmpty()
