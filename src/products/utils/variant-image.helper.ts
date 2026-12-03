@@ -1,5 +1,7 @@
+import { randomBytes } from 'crypto';
 import { BadRequestException } from '@nestjs/common';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
+import type { ColorFamily } from '@prisma/client';
 
 export interface VariantImageResponse {
 	id			: string;
@@ -7,6 +9,19 @@ export interface VariantImageResponse {
 	altText		: string | null;
 	position	: number;
 	isPrimary	: boolean;
+}
+
+export interface VariantColorSummary {
+	id			: string;
+	name		: string;
+	colorFamily	: ColorFamily;
+	hex			: string;
+}
+
+export interface VariantSizeSummary {
+	id			: string;
+	name		: string;
+	sortOrder	: number;
 }
 
 export interface ProductImagePoolItem {
@@ -22,11 +37,8 @@ export interface ProductVariantWithImages {
 	id				: string;
 	productId?		: string;
 	sku				: string;
-	size			: string;
-	sizeOrder		: number;
-	colorName		: string;
-	colorFamily		: string;
-	colorHex		: string;
+	size			: VariantSizeSummary;
+	color			: VariantColorSummary;
 	stock			: number;
 	price			: number | null;
 	discountPrice	: number | null;
@@ -96,13 +108,21 @@ export function hydrateVariantImages( rawVariantImages: any[] ): HydratedVariant
 	};
 }
 
-export async function uploadImageToStorageHook( file: Express.Multer.File, productId: string ): Promise<string> {
-	// TODO: Integrar llamada al microservicio externo de storage enviando el buffer del archivo
-	const sanitizedName: string = file.originalname.replace( /[^a-zA-Z0-9._-]/g, '_' );
-	const uniqueSuffix: string = `${ Date.now() }-${ Math.random().toString( 36 ).slice( 2, 8 ) }`;
-	return `https://pending-storage.fashionglow.local/products/${ productId }/${ uniqueSuffix }-${ sanitizedName }`;
+export function extractImageFilename( secureUrl: string ): string {
+	const cleanUrl: string = secureUrl.split( '?' )[ 0 ];
+	return cleanUrl.split( '/' ).pop() || cleanUrl;
 }
 
-export async function deleteImageFromStorageHook( _url: string ): Promise<void> {
-	// TODO: Integrar llamada al microservicio externo de storage para eliminar el archivo físico
+export function generateProductSlug( name: string ): string {
+	const baseSlug: string = name
+		.toLowerCase()
+		.normalize( 'NFD' )
+		.replace( /[\u0300-\u036f]/g, '' )
+		.replace( /[^a-z0-9\s-]/g, '' )
+		.trim()
+		.replace( /\s+/g, '-' )
+		.replace( /-+/g, '-' );
+
+	const uniqueSuffix: string = randomBytes( 4 ).toString( 'hex' );
+	return baseSlug ? `${ baseSlug }-${ uniqueSuffix }` : `prod-${ uniqueSuffix }`;
 }
