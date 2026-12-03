@@ -12,19 +12,23 @@ import {
 	Res,
 	UploadedFiles,
 	UseInterceptors,
+	UseGuards,
 	BadRequestException,
 	ValidationPipe,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
-import { ApiTags, ApiOperation, ApiConsumes, ApiBody, ApiQuery } from '@nestjs/swagger';
+import { ApiTags, ApiSecurity, ApiHeader, ApiOperation, ApiConsumes, ApiBody, ApiQuery } from '@nestjs/swagger';
 
 import { Product } from '@prisma/client';
 
+import { ENVS }                 from '../config/envs';
+import { XSecretGuard }         from '../auth/guards/x-secret.guard';
 import {
 	ProductsService,
 	ProductWithRelations,
 	PaginatedProductsResponse,
 	RemoveProductImageResult,
+	DeleteAllVariantsResult,
 }                               from './products.service';
 import {
 	ProductImagePoolItem,
@@ -36,6 +40,13 @@ import { UpdateProductDto }     from './dto/update-product.dto';
 
 
 @ApiTags( 'Products' )
+@ApiSecurity( 'x-secret' )
+@ApiHeader({
+	name		: 'x-secret',
+	description	: 'Clave secreta x-secret requerida para autorización',
+	required	: true,
+})
+@UseGuards( XSecretGuard )
 @Controller( 'products' )
 export class ProductsController {
 
@@ -167,9 +178,9 @@ export class ProductsController {
 
 
 	@Post( 'create' )
-	@UseInterceptors( FilesInterceptor( 'files', 20, IMAGE_MULTER_OPTIONS ) )
+	@UseInterceptors( FilesInterceptor( 'files', ENVS.FILE_MANAGER.UPLOAD_LIMIT, IMAGE_MULTER_OPTIONS ) )
 	@ApiConsumes( 'multipart/form-data' )
-	@ApiOperation({ summary: 'Crear producto con imágenes (files[]) y variantes en una sola transacción' })
+	@ApiOperation({ summary: 'Crear producto con imágenes (files[]) y variantes mapeadas por tempId' })
 	@ApiBody({
 		schema	: {
 			type		: 'object',
@@ -180,7 +191,7 @@ export class ProductsController {
 				},
 				data	: {
 					type		: 'string',
-					description	: 'JSON stringificado de CreateProductDto',
+					description	: 'JSON stringificado de CreateProductDto (sin slug, con images[{ tempId, altText? }] alineado a files[])',
 				},
 			},
 		},
@@ -195,9 +206,9 @@ export class ProductsController {
 
 
 	@Post()
-	@UseInterceptors( FilesInterceptor( 'files', 20, IMAGE_MULTER_OPTIONS ) )
+	@UseInterceptors( FilesInterceptor( 'files', ENVS.FILE_MANAGER.UPLOAD_LIMIT, IMAGE_MULTER_OPTIONS ) )
 	@ApiConsumes( 'multipart/form-data' )
-	@ApiOperation({ summary: 'Crear producto con imágenes (files[]) y variantes en una sola transacción' })
+	@ApiOperation({ summary: 'Crear producto con imágenes (files[]) y variantes mapeadas por tempId' })
 	@ApiBody({
 		schema	: {
 			type		: 'object',
@@ -208,7 +219,7 @@ export class ProductsController {
 				},
 				data	: {
 					type		: 'string',
-					description	: 'JSON stringificado de CreateProductDto',
+					description	: 'JSON stringificado de CreateProductDto (sin slug, con images[{ tempId, altText? }] alineado a files[])',
 				},
 			},
 		},
@@ -223,7 +234,7 @@ export class ProductsController {
 
 
 	@Post( ':id/images' )
-	@UseInterceptors( FilesInterceptor( 'files', 20, IMAGE_MULTER_OPTIONS ) )
+	@UseInterceptors( FilesInterceptor( 'files', ENVS.FILE_MANAGER.UPLOAD_LIMIT, IMAGE_MULTER_OPTIONS ) )
 	@ApiConsumes( 'multipart/form-data' )
 	@ApiOperation({ summary: 'Agregar nuevas imágenes al pool de un producto existente' })
 	@ApiBody({
@@ -255,13 +266,20 @@ export class ProductsController {
 	async update(
 		@Param( 'id' ) id: string,
 		@Body() dto: UpdateProductDto,
-	): Promise<Product> {
+	): Promise<ProductWithRelations> {
 		return await this.productsService.update( id, dto );
 	}
 
 
+	@Delete( ':id/variants' )
+	@ApiOperation({ summary: 'Eliminar todas las variantes e imágenes del producto para permitir cambio de subcategoría' })
+	async deleteAllVariants( @Param( 'id' ) id: string ): Promise<DeleteAllVariantsResult> {
+		return await this.productsService.deleteAllVariants( id );
+	}
+
+
 	@Delete( ':id/images/:imageId' )
-	@ApiOperation({ summary: 'Eliminar imagen del pool (cascada en variant_images)' })
+	@ApiOperation({ summary: 'Eliminar imagen del pool (cascada en variant_images y Cloudinary)' })
 	async removePoolImage(
 		@Param( 'id' ) id: string,
 		@Param( 'imageId' ) imageId: string,
@@ -271,6 +289,7 @@ export class ProductsController {
 
 
 	@Delete( ':id' )
+	@ApiOperation({ summary: 'Eliminar producto, sus imágenes en BD y carpeta completa en Cloudinary' })
 	async remove( @Param( 'id' ) id: string ): Promise<Product> {
 		return await this.productsService.remove( id );
 	}
