@@ -27,20 +27,22 @@ model Category {
 
 
 model Subcategory {
-    id         String   @id @default(ulid())
+    id         String            @id @default(uuid())
     categoryId String
     name       String
-    slug       String   @unique
-    isActive   Boolean  @default(true)
-    createdAt  DateTime @default(now())
-    updatedAt  DateTime @updatedAt
+    slug       String            @unique
+    sortOrder  Int?              // Opcional: 1, 2, 3... las destacadas; null el resto
+    isActive   Boolean           @default(true)
+    createdAt  DateTime          @default(now())
+    updatedAt  DateTime          @updatedAt
+    category   Category          @relation(fields: [categoryId], references: [id])
+    products   Product[]
+    sizes      SubcategorySize[]
 
-    category Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-    products Product[]
-
-    @@index([categoryId])
+    @@index([categoryId, sortOrder, name])
     @@map("subcategories")
 }
+
 
 model Brand {
     id          String   @id @default(ulid())
@@ -89,38 +91,98 @@ model Product {
 }
 
 
-model ProductVariant {
-    id            String   @id @default(ulid())
-    productId     String
-    sku           String   @unique
-    size          String
-    sizeOrder     Int
-    colorName     String
-    colorFamily   String
-    colorHex      String
-    stock         Int      @default(0)
-    price         Int?
-    discountPrice Int?
-    createdAt     DateTime @default(now())
-    updatedAt     DateTime @updatedAt
+enum ColorFamily {
+    BLACK       // Negro
+    WHITE       // Blanco / Crudo puro
+    GRAY        // Gris / Marengo
+    BEIGE       // Beige / Arena / Crema / Nude
+    BROWN       // Café / Camel / Terracota / Chocolate
+    BLUE        // Azul / Celeste / Denim / Marino
+    GREEN       // Verde / Oliva / Menta / Salvia
+    RED         // Rojo / Burdeo / Vino
+    PINK        // Rosado / Fucsia / Palo Rosa
+    PURPLE      // Morado / Lila / Lavanda
+    YELLOW      // Amarillo / Mostaza
+    ORANGE      // Naranjo / Coral / Durazno
+    GOLD        // Dorado / Bronce
+    SILVER      // Plateado / Peltre
+    MULTICOLOR  // Multicolor / Estampados
+    TRANSPARENT // Transparente
+}
 
-    product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+model Color {
+    id          String           @id @default(uuid())
+    name        String           @unique
+    colorFamily ColorFamily
+    hex         String
+    isActive    Boolean          @default(true)
+    createdAt   DateTime         @default(now())
+    updatedAt   DateTime         @updatedAt
+    variants    ProductVariant[]
+
+    @@map("colors")
+}
+
+
+model Size {
+    id            String            @id @default(uuid())
+    name          String            @unique // Ej: "XS", "S", "M", "38", "85 cm", "Única"
+    sortOrder     Int               // Ej: 10, 20, 30, 138, 285, 999
+    isActive      Boolean           @default(true)
+    createdAt     DateTime          @default(now())
+    updatedAt     DateTime          @updatedAt
+    subcategories SubcategorySize[]
+    variants      ProductVariant[]
+
+    @@index([sortOrder])
+    @@map("sizes")
+}
+
+
+model SubcategorySize {
+    subcategoryId String
+    sizeId        String
+    subcategory   Subcategory @relation(fields: [subcategoryId], references: [id], onDelete: Cascade)
+    size          Size        @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+
+    @@id([subcategoryId, sizeId])
+    @@map("subcategory_sizes")
+}
+
+
+model ProductVariant {
+    id              String   @id @default(ulid())
+    productId       String
+    sku             String   @unique
+    sizeId          String
+    colorId         String
+    stock           Int      @default(0)
+    price           Int?
+    discountPrice   Int?
+    createdAt       DateTime @default(now())
+    updatedAt       DateTime @updatedAt
+
+    product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+    color   Color   @relation(fields: [colorId], references: [id])
+    size    Size    @relation(fields: [sizeId], references: [id])
     images  VariantImage[]
 
+    @@unique([productId, colorId, sizeId])
     @@index([productId])
-    @@index([productId, stock])
-    @@index([colorFamily])
-    @@index([size])
+    @@index([colorId])
+    @@index([sizeId])
     @@map("product_variants")
 }
 
+
 model ProductImage {
-    id        String   @id @default(ulid())
-    productId String?
-    url       String
-    altText   String?
-    createdAt DateTime @default(now())
-    updatedAt DateTime @updatedAt
+    id          String   @id @default(ulid())
+    productId   String?
+    url         String
+    altText     String?
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
 
     product       Product?       @relation(fields: [productId], references: [id], onDelete: SetNull)
     variantImages VariantImage[]
@@ -128,6 +190,7 @@ model ProductImage {
     @@index([productId])
     @@map("product_images")
 }
+
 
 model VariantImage {
     variantId String
@@ -143,6 +206,7 @@ model VariantImage {
     @@map("variant_images")
 }
 
+
 model AttributeDefinition {
     id           String   @id @default(ulid())
     name         String
@@ -156,6 +220,7 @@ model AttributeDefinition {
 
     @@map("attribute_definitions")
 }
+
 
 model AttributeOption {
     id           String   @id @default(ulid())
@@ -174,6 +239,7 @@ model AttributeOption {
     @@map("attribute_options")
 }
 
+
 model ProductAttribute {
     productId         String
     attributeOptionId String
@@ -186,11 +252,13 @@ model ProductAttribute {
     @@map("product_attributes")
 }
 
+
 enum Role {
     SUPER_ADMIN
     ADMIN
     CUSTOMER
 }
+
 
 model User {
     id        String   @id @default(ulid())
