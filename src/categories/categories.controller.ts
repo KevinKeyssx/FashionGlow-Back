@@ -1,9 +1,11 @@
 import type { Response } from 'express';
 
-import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiSecurity, ApiHeader } from '@nestjs/swagger';
 
 import { Category } from '@prisma/client';
 
+import { XSecretGuard } from '../auth/guards/x-secret.guard';
 import {
     CategoriesService,
     CategoryWithSubcategories
@@ -12,6 +14,14 @@ import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { FilterCategoriesDto } from './dto/filter-categories.dto';
 
+@ApiTags( 'Categories' )
+@ApiSecurity( 'x-secret' )
+@ApiHeader({
+	name		: 'x-secret',
+	description	: 'Clave secreta x-secret requerida para autorización',
+	required	: true,
+})
+@UseGuards( XSecretGuard )
 @Controller( 'categories' )
 export class CategoriesController {
 	constructor( private readonly categoriesService: CategoriesService ) {}

@@ -1,11 +1,21 @@
-import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiSecurity, ApiHeader } from '@nestjs/swagger';
 import type { Response } from 'express';
+import { XSecretGuard } from '../auth/guards/x-secret.guard';
 import { AttributeOptionsService, AttributeOptionWithRelations } from './attribute-options.service';
 import { CreateAttributeOptionDto } from './dto/create-attribute-option.dto';
 import { UpdateAttributeOptionDto } from './dto/update-attribute-option.dto';
 import { FilterAttributeOptionsDto } from './dto/filter-attribute-options.dto';
 import { AttributeOption } from '@prisma/client';
 
+@ApiTags( 'Attribute Options' )
+@ApiSecurity( 'x-secret' )
+@ApiHeader({
+	name		: 'x-secret',
+	description	: 'Clave secreta x-secret requerida para autorización',
+	required	: true,
+})
+@UseGuards( XSecretGuard )
 @Controller( 'attribute-options' )
 export class AttributeOptionsController {
 	constructor( private readonly attributeOptionsService: AttributeOptionsService ) {}

@@ -1,11 +1,40 @@
-import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Headers, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { AttributeDefinitionsService, AttributeDefinitionWithOptions } from './attribute-definitions.service';
-import { CreateAttributeDefinitionDto } from './dto/create-attribute-definition.dto';
-import { UpdateAttributeDefinitionDto } from './dto/update-attribute-definition.dto';
-import { FilterAttributeDefinitionsDto } from './dto/filter-attribute-definitions.dto';
+
+import {
+    Controller,
+    Get,
+    Post,
+    Patch,
+    Delete,
+    Param,
+    Query,
+    Body,
+    Headers,
+    Res,
+    UseGuards
+}                                           from '@nestjs/common';
+import { ApiTags, ApiSecurity, ApiHeader }  from '@nestjs/swagger';
+
 import { AttributeDefinition } from '@prisma/client';
 
+import {
+    AttributeDefinitionsService,
+    AttributeDefinitionWithOptions
+}                                           from './attribute-definitions.service';
+import { XSecretGuard }                     from '../auth/guards/x-secret.guard';
+import { CreateAttributeDefinitionDto }     from './dto/create-attribute-definition.dto';
+import { UpdateAttributeDefinitionDto }     from './dto/update-attribute-definition.dto';
+import { FilterAttributeDefinitionsDto }    from './dto/filter-attribute-definitions.dto';
+
+
+@ApiTags( 'Attribute Definitions' )
+@ApiSecurity( 'x-secret' )
+@ApiHeader({
+	name		: 'x-secret',
+	description	: 'Clave secreta x-secret requerida para autorización',
+	required	: true,
+})
+@UseGuards( XSecretGuard )
 @Controller( 'attribute-definitions' )
 export class AttributeDefinitionsController {
 	constructor( private readonly attributeDefinitionsService: AttributeDefinitionsService ) {}

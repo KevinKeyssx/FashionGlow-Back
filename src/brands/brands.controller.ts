@@ -1,15 +1,25 @@
 import type { Response } from 'express';
 
-import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Query, Body, Res, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiSecurity, ApiHeader } from '@nestjs/swagger';
 
 import { Brand } from '@prisma/client';
 
+import { XSecretGuard } from '../auth/guards/x-secret.guard';
 import { BrandsService, BrandWithCount } from './brands.service';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
 import { FilterBrandsDto } from './dto/filter-brands.dto';
 
 
+@ApiTags( 'Brands' )
+@ApiSecurity( 'x-secret' )
+@ApiHeader({
+	name		: 'x-secret',
+	description	: 'Clave secreta x-secret requerida para autorización',
+	required	: true,
+})
+@UseGuards( XSecretGuard )
 @Controller( 'brands' )
 export class BrandsController {
 	constructor( private readonly brandsService: BrandsService ) {}
