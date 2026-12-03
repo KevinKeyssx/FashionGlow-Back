@@ -2,11 +2,12 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 
 import { Category, Subcategory, Prisma } from '@prisma/client';
 
-import { PrismaService } from '../prisma/prisma.service';
-import { ExportService } from '../common/export/export.service';
-import { CreateCategoryDto } from './dto/create-category.dto';
-import { UpdateCategoryDto } from './dto/update-category.dto';
-import { FilterCategoriesDto } from './dto/filter-categories.dto';
+import { PrismaService }        from '../prisma/prisma.service';
+import { ExportService }        from '../common/export/export.service';
+import { CreateCategoryDto }    from './dto/create-category.dto';
+import { UpdateCategoryDto }    from './dto/update-category.dto';
+import { FilterCategoriesDto }  from './dto/filter-categories.dto';
+
 
 export type SubcategoryWithCount = Subcategory & {
 	_count	: {
@@ -14,12 +15,14 @@ export type SubcategoryWithCount = Subcategory & {
 	};
 };
 
+
 export type CategoryWithSubcategories = Category & {
 	subcategories	: SubcategoryWithCount[];
 	_count			: {
 		subcategories	: number;
 	};
 };
+
 
 @Injectable()
 export class CategoriesService {
@@ -31,29 +34,20 @@ export class CategoriesService {
 	private buildWhereClause( filters?: FilterCategoriesDto ): Prisma.CategoryWhereInput {
 		const andConditions: Prisma.CategoryWhereInput[] = [];
 
-		if ( filters?.status === 'ALL' ) {
-			// No filter on isActive
-		} else if ( filters?.status === 'INACTIVE' ) {
-			andConditions.push({ isActive: false });
-		} else {
-			andConditions.push({ isActive: true });
-		}
+        if ( filters?.status !== 'ALL' ) {
+            andConditions.push({ isActive: filters?.status !== 'INACTIVE' });
+        }
 
-		if ( filters?.hasSubcategories === 'WITH' ) {
-			andConditions.push({
-				subcategories	: {
-					some	: {},
-				},
-			});
-		} else if ( filters?.hasSubcategories === 'WITHOUT' ) {
-			andConditions.push({
-				subcategories	: {
-					none	: {},
-				},
-			});
-		}
+        if ( filters?.hasSubcategories === 'WITH' || filters?.hasSubcategories === 'WITHOUT' ) {
+            andConditions.push({
+                subcategories:
+                filters.hasSubcategories === 'WITH'
+                    ? { some: {} }
+                    : { none: {} },
+            });
+        }
 
-		if ( filters?.query ) {
+        if ( filters?.query ) {
 			const q: string = filters.query.trim();
 			andConditions.push({
 				OR	: [
@@ -87,7 +81,10 @@ export class CategoriesService {
 							select	: { products: true },
 						},
 					},
-					orderBy	: { name: 'asc' },
+					orderBy	: [
+						{ sortOrder	: { sort: 'asc', nulls: 'last' } },
+						{ name		: 'asc' },
+					],
 				},
 				_count			: {
 					select	: { subcategories: true },
@@ -112,7 +109,10 @@ export class CategoriesService {
 							select	: { products: true },
 						},
 					},
-					orderBy	: { name: 'asc' },
+					orderBy	: [
+						{ sortOrder	: { sort: 'asc', nulls: 'last' } },
+						{ name		: 'asc' },
+					],
 				},
 				_count			: {
 					select	: { subcategories: true },
