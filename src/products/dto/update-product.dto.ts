@@ -1,4 +1,4 @@
-import { IsString, IsEnum, IsInt, IsOptional, IsBoolean, IsArray } from 'class-validator';
+import { IsString, IsEnum, IsInt, IsOptional, IsBoolean, IsArray, ValidateIf } from 'class-validator';
 import { Gender } from '@prisma/client';
 
 export class UpdateProductDto {
@@ -16,10 +16,6 @@ export class UpdateProductDto {
 
 	@IsOptional()
 	@IsString()
-	slug?: string;
-
-	@IsOptional()
-	@IsString()
 	description?: string;
 
 	@IsOptional()
@@ -31,8 +27,9 @@ export class UpdateProductDto {
 	basePrice?: number;
 
 	@IsOptional()
+	@ValidateIf( ( _o: unknown, value: unknown ): boolean => value !== null )
 	@IsInt()
-	discountPrice?: number;
+	discountPrice?: number | null;
 
 	@IsOptional()
 	@IsInt()
@@ -50,4 +47,9 @@ export class UpdateProductDto {
 	@IsOptional()
 	@IsBoolean()
 	isActive?: boolean;
+
+	@IsOptional()
+	@IsArray()
+	@IsString({ each: true })
+	attributeOptionIds?: string[];
 }
