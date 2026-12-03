@@ -8,23 +8,23 @@ interface EnvVars {
 	ALLOWED_ORIGINS : string;
 	X_SECRET        : string;
 
-	// FILE_UPLOAD_LIMIT           : number;
-    // FILE_MANAGER_URL            : string;
-    // FILE_MANAGE_DELETE_ENDPOINT : string;
-    // FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT : string;
-    // FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT : string;
-    // FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT : string;
-    // FILE_MANAGER_FOLDER         : string;
-    // FILE_MANAGER_FORMAT         : string;
-    // FILE_MANAGER_QUALITY        : number;
-    // FILE_MANAGER_MAX_RETRIES    : number;
-    // FILE_MANAGER_RETRY_DELAY    : number;
-    // ALLOW_NEGATIVE_STOCK        : boolean;
+	FILE_UPLOAD_LIMIT           : number;
+    FILE_MANAGER_URL            : string;
+    FILE_MANAGE_DELETE_ENDPOINT : string;
+    FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT : string;
+    FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT : string;
+    FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT : string;
+    FILE_MANAGER_FOLDER         : string;
+    FILE_MANAGER_FORMAT         : string;
+    FILE_MANAGER_QUALITY        : number;
+    FILE_MANAGER_MAX_RETRIES    : number;
+    FILE_MANAGER_RETRY_DELAY    : number;
+    ALLOW_NEGATIVE_STOCK        : boolean;
 
-    // EMAIL_FROM      : string;
-    // RESEND_API_KEY  : string;
-    // ADMIN_EMAILS    : string;
-    // ABUSE_TO: string;
+    EMAIL_FROM      : string;
+    RESEND_API_KEY  : string;
+    ADMIN_EMAILS    : string;
+    ABUSE_TO: string;
 }
 
 
@@ -34,23 +34,23 @@ const envsSchema = joi.object({
 	ALLOWED_ORIGINS : joi.string().default( 'http://localhost:5173,http://localhost:5174' ),
 	X_SECRET        : joi.string().default( 'fashion_glow_x_secret_change_me' ),
 
-	// FILE_UPLOAD_LIMIT                       : joi.number().default( 5 ),
-    // FILE_MANAGER_URL                        : joi.string().required(),
-    // FILE_MANAGE_DELETE_ENDPOINT             : joi.string().required(),
-    // FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT    : joi.string().required(),
-    // FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT    : joi.string().required(),
-    // FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT: joi.string().required(),
-    // FILE_MANAGER_FOLDER                     : joi.string().required(),
-    // FILE_MANAGER_FORMAT                     : joi.string().optional(),
-    // FILE_MANAGER_QUALITY                    : joi.number().optional(),
-    // FILE_MANAGER_MAX_RETRIES                : joi.number().optional(),
-    // FILE_MANAGER_RETRY_DELAY                : joi.number().optional(),
-    // ALLOW_NEGATIVE_STOCK                    : joi.boolean().default( true ),
+	FILE_UPLOAD_LIMIT                       : joi.number().default( 20 ),
+    FILE_MANAGER_URL                        : joi.string().required(),
+    FILE_MANAGE_DELETE_ENDPOINT             : joi.string().required(),
+    FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT    : joi.string().required(),
+    FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT    : joi.string().required(),
+    FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT: joi.string().required(),
+    FILE_MANAGER_FOLDER                     : joi.string().required(),
+    FILE_MANAGER_FORMAT                     : joi.string().optional(),
+    FILE_MANAGER_QUALITY                    : joi.number().optional(),
+    FILE_MANAGER_MAX_RETRIES                : joi.number().optional(),
+    FILE_MANAGER_RETRY_DELAY                : joi.number().optional(),
+    ALLOW_NEGATIVE_STOCK                    : joi.boolean().default( true ),
 
-    // EMAIL_FROM      : joi.string().required(),
-    // RESEND_API_KEY  : joi.string().required(),
-    // ADMIN_EMAILS    : joi.string().required(),
-    // ABUSE_TO       : joi.string().required(),
+    EMAIL_FROM      : joi.string().required(),
+    RESEND_API_KEY  : joi.string().required(),
+    ADMIN_EMAILS    : joi.string().required(),
+    ABUSE_TO       : joi.string().required(),
 })
 .unknown( true );
 
@@ -70,24 +70,25 @@ export const ENVS = {
 	ALLOWED_ORIGINS : envVars.ALLOWED_ORIGINS.split( ',' ),
 	X_SECRET        : envVars.X_SECRET,
 
-	// FILE_MANAGER : {
-    //     URL                             : envVars.FILE_MANAGER_URL,
-    //     DELETE_ENDPOINT                 : envVars.FILE_MANAGE_DELETE_ENDPOINT,
-    //     MULTIPLE_UPLOAD_ENDPOINT        : envVars.FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT,
-    //     MULTIPLE_DELETE_ENDPOINT        : envVars.FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT,
-    //     MULTIPLE_DELETE_FILES_ENDPOINT  : envVars.FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT,
-    //     FOLDER                          : envVars.FILE_MANAGER_FOLDER,
-    //     FORMAT                          : envVars.FILE_MANAGER_FORMAT,
-    //     QUALITY                         : envVars.FILE_MANAGER_QUALITY,
-    //     MAX_RETRIES                     : envVars.FILE_MANAGER_MAX_RETRIES,
-    //     RETRY_DELAY                     : envVars.FILE_MANAGER_RETRY_DELAY,
-    // },
-    // ALLOW_NEGATIVE_STOCK : envVars.ALLOW_NEGATIVE_STOCK,
+	FILE_MANAGER : {
+        URL                             : envVars.FILE_MANAGER_URL,
+        DELETE_ENDPOINT                 : envVars.FILE_MANAGE_DELETE_ENDPOINT,
+        MULTIPLE_UPLOAD_ENDPOINT        : envVars.FILE_MANAGE_MULTIPLE_UPLOAD_ENDPOINT,
+        MULTIPLE_DELETE_ENDPOINT        : envVars.FILE_MANAGE_MULTIPLE_DELETE_ENDPOINT,
+        MULTIPLE_DELETE_FILES_ENDPOINT  : envVars.FILE_MANAGE_MULTIPLE_DELETE_FILES_ENDPOINT,
+        FOLDER                          : envVars.FILE_MANAGER_FOLDER,
+        FORMAT                          : envVars.FILE_MANAGER_FORMAT,
+        QUALITY                         : envVars.FILE_MANAGER_QUALITY,
+        MAX_RETRIES                     : envVars.FILE_MANAGER_MAX_RETRIES,
+        RETRY_DELAY                     : envVars.FILE_MANAGER_RETRY_DELAY,
+        UPLOAD_LIMIT                    : envVars.FILE_UPLOAD_LIMIT,
+    },
+    ALLOW_NEGATIVE_STOCK : envVars.ALLOW_NEGATIVE_STOCK,
 
-    // EMAIL : {
-    //     FROM           : envVars.EMAIL_FROM,
-    //     RESEND_API_KEY : envVars.RESEND_API_KEY,
-    //     ADMINS         : envVars.ADMIN_EMAILS.split( ',' ),
-    //     ABUSE_TO       : envVars.ABUSE_TO,
-    // },
+    EMAIL : {
+        FROM           : envVars.EMAIL_FROM,
+        RESEND_API_KEY : envVars.RESEND_API_KEY,
+        ADMINS         : envVars.ADMIN_EMAILS.split( ',' ),
+        ABUSE_TO       : envVars.ABUSE_TO,
+    },
 }
